@@ -1,0 +1,10 @@
+name = "gdof-story-engine-api"
+main = "worker/index.js"
+compatibility_date = "2026-12-05"
+
+[vars]
+OPENAI_MODEL = "gpt-6.2-sol"
+CORS_ORIGIN = "*"
+
+[triggers]
+crons = ["*/5 * * * *"]
