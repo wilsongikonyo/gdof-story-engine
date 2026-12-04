@@ -38,8 +38,9 @@ npx wrangler secret put SUPABASE_URL
 npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 npx wrangler secret put ADMIN_SECRET
 npx wrangler secret put RELIEFWEB_APPNAME
-npx wrangler secret put MAIN_SITE_INGEST_URL
-npx wrangler secret put MAIN_SITE_INGEST_SECRET
+# Add these later, after the main website ingestion endpoint is ready:
+# npx wrangler secret put MAIN_SITE_INGEST_URL
+# npx wrangler secret put MAIN_SITE_INGEST_SECRET
 \`\`\`
 
 For local development, create \`.dev.vars\` (never commit it):
@@ -50,8 +51,9 @@ SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=...
 ADMIN_SECRET=...
 RELIEFWEB_APPNAME=...
-MAIN_SITE_INGEST_URL=https://YOUR-MAIN-SITE/api/story-ingest
-MAIN_SITE_INGEST_SECRET=...
+# Configure only after the main website ingestion endpoint has been implemented:
+# MAIN_SITE_INGEST_URL=https://YOUR-MAIN-SITE/api/story-ingest
+# MAIN_SITE_INGEST_SECRET=...
 \`\`\`
 
 Deploy:
