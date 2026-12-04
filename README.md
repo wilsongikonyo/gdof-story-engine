@@ -97,3 +97,36 @@ curl https://YOUR-WORKER-DOMAIN/api/v1/stories?limit=5 \\
 The main website must expose a server-side HTTPS endpoint at \`MAIN_SITE_INGEST_URL\` that accepts a JSON story payload and validates \`x-gdof-delivery-secret\`. It should create a pending editorial-review record and return JSON such as \`{"story_id":"...","status":"PENDING_APPROVAL"}\`.
 
 The Worker marks the delivery queue item as DELIVERED when the endpoint returns a 2xx response. A 2xx response means accepted for editorial review, not published.
+
+
+## 5. Connect the React admin interface
+
+After deployment, set the Worker base URL in the frontend project's local \`.env.local\` file:
+
+\`\`\`dotenv
+VITE_API_BASE_URL=https://YOUR-WORKER-SUBDOMAIN.workers.dev
+\`\`\`
+
+In \`src/App.jsx\`, define:
+
+\`\`\`js
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+\`\`\`
+
+Change the admin fetch URL from:
+
+\`\`\`js
+fetch('/api/v1/manage', {
+\`\`\`
+
+to:
+
+\`\`\`js
+fetch(\`\${API_BASE_URL}/api/v1/manage\`, {
+\`\`\`
+
+The API example shown in the admin interface should also use \`\${API_BASE_URL}/api/v1/stories?limit=5\` instead of \`window.location.origin\`.
+
+Restart the Vite development server after changing \`.env.local\`. Never put \`OPENAI_API_KEY\`, \`SUPABASE_SERVICE_ROLE_KEY\`, or \`ADMIN_SECRET\` in a \`VITE_*\` variable.
+
+The main GDOF website still needs its own authenticated story-ingestion endpoint before delivery can be enabled. Configure \`MAIN_SITE_INGEST_URL\` and \`MAIN_SITE_INGEST_SECRET\` only after that endpoint is implemented and tested.
