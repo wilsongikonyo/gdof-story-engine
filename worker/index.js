@@ -319,7 +319,7 @@ async function deliverWebsiteStories(env, limit = 10) {
   const results = [];
   for (const item of pending || []) {
     const integrations = await supabaseRequest(env,
-      "website_integrations?select=id,site_name,endpoint_url,api_key_encrypted& id=eq." + item.integration_id + "&is_active=eq.true&revoked_at=is.null&limit=1"
+      "website_integrations?select=id,site_name,endpoint_url,api_key_encrypted&id=eq." + item.integration_id + "&is_active=eq.true&revoked_at=is.null&limit=1"
     );
     const integration = integrations?.[0];
     if (!integration) continue;
