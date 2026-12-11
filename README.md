@@ -6,14 +6,14 @@ Cloudflare Worker backend for the GDOF Impact Stories application.
 
 - ReliefWeb API: source research
 - OpenAI Responses API: evidence-grounded draft generation
-- Supabase: stories, categories, API keys, webhooks and delivery queue
+- Supabase: stories, website integrations, encrypted credentials and per-website delivery queue
 - GDOF main website: editorial review and publication
 
 Generated stories are always inserted with \`status = PENDING_APPROVAL\`. The Worker never publishes them.
 
 ## 1. Apply the Supabase migration
 
-Run \`supabase/migrations/202612050001_partner_api_and_webhooks.sql\` in the Supabase SQL Editor after the initial schema migration.
+Run \`supabase/migrations/202612050001_partner_api_and_webhooks.sql\` and then \`supabase/migrations/202612110001_multi_website_integrations.sql\` in the Supabase SQL Editor after the initial stories schema migration.
 
 The existing schema must contain:
 - \`stories(category_slug, generation_mode, title, summary, full_story, media, external_reference_url, status, created_at)\`
@@ -38,9 +38,7 @@ npx wrangler secret put SUPABASE_URL
 npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 npx wrangler secret put ADMIN_SECRET
 npx wrangler secret put RELIEFWEB_APPNAME
-# Add these later, after the main website ingestion endpoint is ready:
-# npx wrangler secret put MAIN_SITE_INGEST_URL
-# npx wrangler secret put MAIN_SITE_INGEST_SECRET
+npx wrangler secret put API_KEY_ENCRYPTION_SECRET
 \`\`\`
 
 For local development, create \`.dev.vars\` (never commit it):
@@ -51,9 +49,7 @@ SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=...
 ADMIN_SECRET=...
 RELIEFWEB_APPNAME=...
-# Configure only after the main website ingestion endpoint has been implemented:
-# MAIN_SITE_INGEST_URL=https://YOUR-MAIN-SITE/api/story-ingest
-# MAIN_SITE_INGEST_SECRET=...
+API_KEY_ENCRYPTION_SECRET=...
 \`\`\`
 
 Deploy:
@@ -66,7 +62,7 @@ npx wrangler deploy
 
 - \`GET /api/v1/health\`: health check
 - \`GET /api/v1/stories?limit=5\`: published stories; requires partner \`x-api-key\`
-- \`POST /api/v1/manage\`: admin actions \`generate_now\`, \`create_key\`, \`add_webhook\`
+- \`POST /api/v1/manage\`: admin actions \`generate_now\`, \`create_key\`, \`create_integration\`, \`list_integrations\`, \`revoke_integration\`, \`deliver_websites\`, \`add_webhook\`
 - \`POST /api/v1/generate\`: generate a draft from ReliefWeb research
 - \`POST /api/v1/deliver\`: manually retry pending delivery queue entries
 
@@ -94,12 +90,34 @@ curl https://YOUR-WORKER-DOMAIN/api/v1/stories?limit=5 \\
   -H "x-api-key: YOUR_PARTNER_API_KEY"
 \`\`\`
 
-## Delivery integration contract
+## Independent website integrations
 
-The main website must expose a server-side HTTPS endpoint at \`MAIN_SITE_INGEST_URL\` that accepts a JSON story payload and validates \`x-gdof-delivery-secret\`. It should create a pending editorial-review record and return JSON such as \`{"story_id":"...","status":"PENDING_APPROVAL"}\`.
+1. Apply the multi-website migration above.
+2. Set `API_KEY_ENCRYPTION_SECRET` as a Cloudflare Worker secret before creating integrations. Generate a strong random value (for example, `openssl rand -hex 32`) and keep it private. It encrypts API credentials that Story Engine needs for outbound delivery.
+3. In the Story Engine Admin tab, register each destination website with its name and HTTPS story-ingestion endpoint.
+4. Copy the API key shown once and configure it as a server-side secret on that destination website. Never put it in browser JavaScript or a public frontend variable.
+5. The destination endpoint must accept `POST` JSON with `x-api-key`, `x-gdof-event: story.created`, and `idempotency-key` headers. It should authenticate the key, save the story as pending editorial review, and return a 2xx response such as `{"story_id":"...","status":"PENDING_APPROVAL"}`.
+6. The queue delivers independently to each active website every five minutes. Delivery records are tracked separately; failed deliveries are retried. Revoking an integration disables future delivery.
 
-The Worker marks the delivery queue item as DELIVERED when the endpoint returns a 2xx response. A 2xx response means accepted for editorial review, not published.
+Example event body:
 
+```json
+{
+  "event": "story.created",
+  "delivery_id": "unique-delivery-id",
+  "story": {
+    "id": "story-id",
+    "title": "Story title",
+    "summary": "Story summary",
+    "full_story": "Full story text",
+    "status": "PENDING_APPROVAL"
+  }
+}
+```
+
+The actual `story` object contains the complete Story Engine story record. A successful delivery means the destination accepted it for review; it does not mean the destination published it.
+
+The existing `GET /api/v1/stories` endpoint and its read-only partner keys remain separate from website delivery credentials.
 
 ## 5. Connect the React admin interface
 

@@ -24,6 +24,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('stories');
   const [adminSecret, setAdminSecret] = useState('');
   const [clientName, setClientName] = useState('');
+  const [siteName, setSiteName] = useState('');
+  const [endpointUrl, setEndpointUrl] = useState('');
+  const [integrations, setIntegrations] = useState([]);
   const [generatedKey, setGeneratedKey] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
@@ -98,6 +101,24 @@ export default function App() {
         setStatusMsg('API key created successfully.');
       }
 
+      if (action === 'create_integration') {
+        setGeneratedKey(data.api_key);
+        setSiteName('');
+        setEndpointUrl('');
+        setStatusMsg('Website integration created. Copy the API key now; it will not be shown again.');
+        loadIntegrations();
+      }
+
+      if (action === 'list_integrations') {
+        setIntegrations(data.integrations || []);
+        setStatusMsg('Website integrations refreshed.');
+      }
+
+      if (action === 'revoke_integration') {
+        setStatusMsg('Website integration revoked.');
+        loadIntegrations();
+      }
+
       if (action === 'add_webhook') {
         setWebhookUrl('');
         setStatusMsg('Webhook registered successfully.');
@@ -112,6 +133,16 @@ export default function App() {
     } finally {
       setLoading(false);
     }
+  }
+
+  async function loadIntegrations() {
+    if (!adminSecret.trim()) { setStatusMsg('Enter your admin secret first.'); return; }
+    try {
+      const response = await fetch('/api/v1/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-secret': adminSecret }, body: JSON.stringify({ action: 'list_integrations' }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not load integrations');
+      setIntegrations(data.integrations || []);
+    } catch (error) { setStatusMsg('Error: ' + error.message); }
   }
 
   const apiSample = `curl -H "x-api-key: YOUR_API_KEY" "${window.location.origin}/api/v1/stories?limit=5"`;
@@ -284,8 +315,7 @@ export default function App() {
                 External Website API
               </h2>
               <p className="text-sm text-slate-500 mb-5">
-                Allow approved partner websites to retrieve published
-                GDOF stories using API keys.
+                Issue website-specific API keys and deliver stories to independent partner websites.
               </p>
 
               <div className="bg-slate-950 text-white p-4 rounded-xl text-xs overflow-x-auto">
@@ -328,40 +358,34 @@ export default function App() {
               </button>
 
               <div className="border-t pt-5">
-                <h3 className="font-semibold text-sm mb-3">
-                  Issue Partner API Key
-                </h3>
-
-                <div className="flex gap-2">
-                  <input
-                    value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                    placeholder="Partner website name"
-                    className="flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm"
-                  />
-                  <button
-                    disabled={loading || !adminSecret || !clientName.trim()}
-                    onClick={() => handleAdminAction('create_key', {
-                      client_name: clientName
-                    })}
-                    className="bg-slate-900 text-white px-4 rounded-lg text-sm disabled:opacity-50"
-                  >
-                    <Plus size={17} />
-                  </button>
-                </div>
-
+                <h3 className="font-semibold text-sm mb-2">Register a Website Integration</h3>
+                <p className="text-xs text-slate-500 mb-3">Each website receives its own API key. Story Engine sends new stories to its HTTPS endpoint.</p>
+                <input value={siteName} onChange={(e) => setSiteName(e.target.value)} placeholder="Website name (e.g. GDOF Main Website)" className="w-full border rounded-lg px-3 py-2 text-sm mb-2" />
+                <input type="url" value={endpointUrl} onChange={(e) => setEndpointUrl(e.target.value)} placeholder="https://example.org/api/story-ingest" className="w-full border rounded-lg px-3 py-2 text-sm mb-2" />
+                <button disabled={loading || !adminSecret || !siteName.trim() || !endpointUrl.trim()} onClick={() => handleAdminAction('create_integration', { site_name: siteName, endpoint_url: endpointUrl })} className="bg-emerald-800 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50 flex items-center gap-2">
+                  <Plus size={16} /> Create website API key
+                </button>
                 {generatedKey && (
                   <div className="mt-3 bg-emerald-50 border border-emerald-200 rounded-lg p-3">
-                    <p className="text-xs font-semibold mb-2">New API Key — copy and store securely</p>
+                    <p className="text-xs font-semibold mb-2">New API Key — copy it now; it is shown only once.</p>
                     <p className="text-xs font-mono break-all">{generatedKey}</p>
-                    <button
-                      onClick={() => copyText(generatedKey)}
-                      className="text-xs text-emerald-800 underline mt-2"
-                    >
-                      Copy key
-                    </button>
+                    <button onClick={() => copyText(generatedKey)} className="text-xs text-emerald-800 underline mt-2">Copy key</button>
                   </div>
                 )}
+                <div className="border-t mt-5 pt-4">
+                  <div className="flex justify-between items-center mb-3">
+                    <h3 className="font-semibold text-sm">Registered Websites</h3>
+                    <button onClick={loadIntegrations} disabled={!adminSecret || loading} className="text-xs underline text-emerald-800">Refresh</button>
+                  </div>
+                  {integrations.length === 0 ? <p className="text-xs text-slate-500">No integrations loaded. Select Refresh to view registered websites.</p> : integrations.map((site) => (
+                    <div key={site.id} className="border rounded-lg p-3 mb-2 text-xs">
+                      <div className="flex justify-between gap-3"><strong>{site.site_name}</strong><span className={site.is_active && !site.revoked_at ? 'text-emerald-700' : 'text-red-600'}>{site.is_active && !site.revoked_at ? 'Active' : 'Revoked'}</span></div>
+                      <p className="text-slate-500 break-all mt-1">{site.endpoint_url}</p>
+                      <p className="text-slate-400 mt-1">Key prefix: {site.api_key_prefix}</p>
+                      {site.is_active && !site.revoked_at && <button onClick={() => handleAdminAction('revoke_integration', { integration_id: site.id })} className="text-red-600 underline mt-2">Revoke key</button>}
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="border-t pt-5">
