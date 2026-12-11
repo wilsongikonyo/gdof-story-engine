@@ -386,7 +386,7 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-              </div>>
+              </div>
 
               <div className="border-t pt-5">
                 <h3 className="font-semibold text-sm mb-3">
