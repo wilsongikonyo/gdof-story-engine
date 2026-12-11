@@ -248,6 +248,125 @@ async function generateStory(env, input = {}) {
   };
 }
 
+async function encryptionKey(env) {
+  requiredEnv(env, ["API_KEY_ENCRYPTION_SECRET"]);
+  const material = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.API_KEY_ENCRYPTION_SECRET));
+  return crypto.subtle.importKey("raw", material, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function encryptApiKey(env, value) {
+  const key = await encryptionKey(env);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(value));
+  const bytes = new Uint8Array(iv.length + encrypted.byteLength);
+  bytes.set(iv, 0);
+  bytes.set(new Uint8Array(encrypted), iv.length);
+  return btoa(String.fromCharCode(...bytes));
+}
+
+async function decryptApiKey(env, value) {
+  const key = await encryptionKey(env);
+  const bytes = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, key, bytes.slice(12));
+  return new TextDecoder().decode(plain);
+}
+
+async function createWebsiteIntegration(env, siteName, endpointUrl) {
+  if (!siteName || !String(siteName).trim()) throw new Error("site_name is required.");
+  let parsed;
+  try { parsed = new URL(endpointUrl); } catch { throw new Error("A valid HTTPS endpoint URL is required."); }
+  if (parsed.protocol !== "https:") throw new Error("Integration endpoints must use HTTPS.");
+  const apiKey = randomApiKey();
+  const rows = await supabaseRequest(env, "website_integrations?select=id,site_name,endpoint_url,api_key_prefix,is_active,created_at", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      site_name: String(siteName).trim().slice(0, 120),
+      endpoint_url: parsed.toString(),
+      api_key_hash: await sha256(apiKey),
+      api_key_prefix: apiKey.slice(0, 18),
+      api_key_encrypted: await encryptApiKey(env, apiKey),
+    }),
+  });
+  return { api_key: apiKey, integration: Array.isArray(rows) ? rows[0] : rows };
+}
+
+async function listWebsiteIntegrations(env) {
+  return await supabaseRequest(env,
+    "website_integrations?select=id,site_name,endpoint_url,api_key_prefix,is_active,created_at,revoked_at&order=created_at.desc"
+  );
+}
+
+async function revokeWebsiteIntegration(env, id) {
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) throw new Error("A valid integration ID is required.");
+  await supabaseRequest(env, "website_integrations?id=eq." + id, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ is_active: false, revoked_at: new Date().toISOString() }),
+  });
+  await supabaseRequest(env, "website_delivery_queue?integration_id=eq." + id + "&delivery_status=in.(PENDING,FAILED)", {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ delivery_status: "FAILED", last_error: "Integration revoked." }),
+  });
+  return { id, revoked: true };
+}
+
+async function deliverWebsiteStories(env, limit = 10) {
+  const pending = await supabaseRequest(env,
+    "website_delivery_queue?select=id,story_id,integration_id,payload,attempt_count&delivery_status=in.(PENDING,FAILED)&order=created_at.asc&limit=" + Math.min(Math.max(limit, 1), 25)
+  );
+  const results = [];
+  for (const item of pending || []) {
+    const integrations = await supabaseRequest(env,
+      "website_integrations?select=id,site_name,endpoint_url,api_key_encrypted& id=eq." + item.integration_id + "&is_active=eq.true&revoked_at=is.null&limit=1"
+    );
+    const integration = integrations?.[0];
+    if (!integration) continue;
+    await supabaseRequest(env, "website_delivery_queue?id=eq." + item.id, {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ delivery_status: "SENDING", attempt_count: (item.attempt_count || 0) + 1, last_error: null }),
+    });
+    try {
+      const apiKey = await decryptApiKey(env, integration.api_key_encrypted);
+      const response = await fetch(integration.endpoint_url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": apiKey,
+          "x-gdof-event": "story.created",
+          "idempotency-key": item.id,
+        },
+        body: JSON.stringify({ event: "story.created", delivery_id: item.id, story: item.payload }),
+      });
+      const responseText = await response.text();
+      if (!response.ok) throw new Error("Destination responded " + response.status + ": " + responseText.slice(0, 400));
+      let result = {};
+      try { result = responseText ? JSON.parse(responseText) : {}; } catch {}
+      await supabaseRequest(env, "website_delivery_queue?id=eq." + item.id, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          delivery_status: "DELIVERED",
+          destination_story_id: result.story_id || result.id || null,
+          delivered_at: new Date().toISOString(),
+          last_error: null,
+        }),
+      });
+      results.push({ delivery_id: item.id, website: integration.site_name, status: "DELIVERED" });
+    } catch (error) {
+      await supabaseRequest(env, "website_delivery_queue?id=eq." + item.id, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ delivery_status: "FAILED", last_error: error.message.slice(0, 1000) }),
+      });
+      results.push({ delivery_id: item.id, website: integration.site_name, status: "FAILED", error: error.message });
+    }
+  }
+  return { processed: results.length, results };
+}
+
 async function createPartnerKey(env, clientName) {
   if (!clientName || !String(clientName).trim()) throw new Error("client_name is required.");
   const apiKey = randomApiKey();
@@ -357,6 +476,19 @@ async function handleManage(request, env) {
       const result = await createPartnerKey(env, body.client_name);
       return json({ message: "Partner API key created. Copy it now; it cannot be retrieved later.", ...result }, 201);
     }
+    if (body.action === "create_integration") {
+      const result = await createWebsiteIntegration(env, body.site_name, body.endpoint_url);
+      return json({ message: "Website integration created. Copy the API key now; it cannot be retrieved later.", ...result }, 201);
+    }
+    if (body.action === "list_integrations") {
+      return json({ integrations: await listWebsiteIntegrations(env) });
+    }
+    if (body.action === "revoke_integration") {
+      return json({ message: "Website integration revoked.", integration: await revokeWebsiteIntegration(env, body.integration_id) });
+    }
+    if (body.action === "deliver_websites") {
+      return json(await deliverWebsiteStories(env, Number(body.limit || 10)));
+    }
     if (body.action === "add_webhook") {
       const webhook = await registerWebhook(env, body.target_url);
       return json({ message: "Webhook registered.", webhook }, 201);
@@ -417,7 +549,6 @@ export default {
   },
 
   async scheduled(_controller, env) {
-    if (!env.MAIN_SITE_INGEST_URL || !env.MAIN_SITE_INGEST_SECRET) return;
-    await deliverPending(env, 10);
+    await deliverWebsiteStories(env, 10);
   },
 };
