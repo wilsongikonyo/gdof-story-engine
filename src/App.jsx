@@ -33,6 +33,11 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [dbError, setDbError] = useState('');
+  const [generationMode, setGenerationMode] = useState('ai');
+  const [researchQuery, setResearchQuery] = useState('');
+  const [manualBrief, setManualBrief] = useState('');
+  const [sourceMaterial, setSourceMaterial] = useState('');
+  const [referenceUrl, setReferenceUrl] = useState('');
 
   async function fetchStories() {
     if (!supabase) {
@@ -47,12 +52,13 @@ export default function App() {
       let query = supabase
         .from('stories')
         .select('*')
-        .eq('status', 'published')
-        .order('published_at', { ascending: false })
+        .eq('status', 'PUBLISHED')
+        .order('created_at', { ascending: false })
         .limit(30);
 
       if (selectedPillar !== 0) {
-        query = query.eq('pillar_id', selectedPillar);
+        const category = [null, 'food-security-family-support', 'education-bursaries', 'youth-entrepreneurship', 'employment-livelihoods', 'community-development', 'emergency-relief', 'animal-rescue-welfare'][selectedPillar];
+        query = query.eq('category_slug', category);
       }
 
       const { data, error } = await query;
@@ -279,7 +285,7 @@ export default function App() {
                     className="bg-white border rounded-xl p-6 shadow-sm"
                   >
                     <p className="text-xs font-semibold text-emerald-700 mb-3">
-                      PILLAR {story.pillar_id}: {story.pillar_name}
+                      {story.category_slug?.replaceAll('-', ' ').toUpperCase() || 'GDOF STORY'}
                     </p>
 
                     <h3 className="text-xl font-bold mb-3">
@@ -291,15 +297,13 @@ export default function App() {
                     </p>
 
                     <p className="text-slate-700 text-sm leading-7 whitespace-pre-line">
-                      {story.content}
+                      {story.full_story}
                     </p>
 
                     <div className="border-t mt-5 pt-4 flex justify-between text-xs text-slate-400">
-                      <span>{story.programme_name}</span>
+                      <span>GDOF</span>
                       <span>
-                        {story.published_at
-                          ? new Date(story.published_at).toLocaleDateString()
-                          : ''}
+                        {story.created_at ? new Date(story.created_at).toLocaleDateString() : ''}
                       </span>
                     </div>
                   </article>
@@ -348,14 +352,48 @@ export default function App() {
                 />
               </div>
 
-              <button
-                disabled={loading || !adminSecret}
-                onClick={() => handleAdminAction('generate_now')}
-                className="w-full bg-emerald-800 text-white rounded-lg p-3 font-semibold disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                <Sparkles size={17} />
-                {loading ? 'Processing...' : 'Generate Story'}
-              </button>
+              <div className="border-t pt-5 space-y-3">
+                <h3 className="font-semibold text-sm">Story Generation Studio</h3>
+                <p className="text-xs text-slate-500">Choose how to prepare a draft. Every generated story remains pending editorial approval.</p>
+                <label className="text-sm font-semibold block">Generation method</label>
+                <select value={generationMode} onChange={(e) => setGenerationMode(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm">
+                  <option value="ai">AI research (ReliefWeb)</option>
+                  <option value="manual">Manual factual brief</option>
+                </select>
+                {generationMode === 'ai' ? (
+                  <div>
+                    <label className="text-sm font-semibold block mb-1">Research topic</label>
+                    <textarea value={researchQuery} onChange={(e) => setResearchQuery(e.target.value)} placeholder="e.g. food security and drought response in Kenya" rows={3} className="w-full border rounded-lg px-3 py-2 text-sm" />
+                    <p className="text-xs text-slate-500 mt-1">Leave blank to use the default humanitarian research query.</p>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <label className="text-sm font-semibold block mb-1">Factual story brief</label>
+                      <textarea value={manualBrief} onChange={(e) => setManualBrief(e.target.value)} placeholder="Describe the verified event, programme, people served (without sensitive identifying details), location, dates and outcomes." rows={5} className="w-full border rounded-lg px-3 py-2 text-sm" />
+                    </div>
+                    <div>
+                      <label className="text-sm font-semibold block mb-1">Source material / verification evidence</label>
+                      <textarea value={sourceMaterial} onChange={(e) => setSourceMaterial(e.target.value)} placeholder="Paste source notes, reports, approved programme information or evidence. Include source names and dates." rows={4} className="w-full border rounded-lg px-3 py-2 text-sm" />
+                    </div>
+                    <div>
+                      <label className="text-sm font-semibold block mb-1">Reference URL (optional)</label>
+                      <input type="url" value={referenceUrl} onChange={(e) => setReferenceUrl(e.target.value)} placeholder="https://..." className="w-full border rounded-lg px-3 py-2 text-sm" />
+                    </div>
+                  </>
+                )}
+                <button
+                  disabled={loading || !adminSecret || (generationMode === 'manual' && (manualBrief.trim().length < 30 || sourceMaterial.trim().length < 20))}
+                  onClick={() => handleAdminAction('generate_now', generationMode === 'manual'
+                    ? { generation_mode: 'manual', brief: manualBrief, source_material: sourceMaterial, external_reference_url: referenceUrl }
+                    : { generation_mode: 'ai', research_query: researchQuery })}
+                  className="w-full bg-emerald-800 text-white rounded-lg p-3 font-semibold disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  <Sparkles size={17} />
+                  {loading ? 'Generating...' : generationMode === 'manual' ? 'Generate from Manual Brief' : 'Generate Research Story'}
+                </button>
+              </div>
+
 
               <div className="border-t pt-5">
                 <h3 className="font-semibold text-sm mb-2">Register a Website Integration</h3>
