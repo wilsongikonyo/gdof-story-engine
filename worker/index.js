@@ -1,3 +1,4 @@
+
 const CATEGORIES = [
   { slug: "food-security-family-support", name: "Food Security & Family Support" },
   { slug: "education-bursaries", name: "Education & Bursaries" },
@@ -8,7 +9,20 @@ const CATEGORIES = [
   { slug: "animal-rescue-welfare", name: "Animal Rescue & Welfare" },
 ];
 
-const STORY_SCHEMA = {
+const MANUAL_STORY_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    category_slug: { type: "string", enum: CATEGORIES.map((item) => item.slug) },
+    title: { type: "string" },
+    summary: { type: "string" },
+    full_story: { type: "string" },
+    verification_notes: { type: "string" },
+  },
+  required: ["category_slug", "title", "summary", "full_story", "verification_notes"],
+};
+
+const RESEARCH_STORY_SCHEMA = {
   type: "object",
   additionalProperties: false,
   properties: {
@@ -154,11 +168,47 @@ function extractOutputText(response) {
 }
 
 async function generateStory(env, input = {}) {
-  requiredEnv(env, ["OPENAI_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "RELIEFWEB_APPNAME"]);
-  const research = await getResearch(env, input.research_query);
-  if (!research.length) throw new Error("ReliefWeb returned no matching reports. Try a broader research query.");
-  const researchText = research.map((item, index) =>
-    [
+  requiredEnv(env, ["OPENAI_API_KEY", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]);
+
+  const mode = String(input.generation_mode || input.mode || "ai").toLowerCase();
+  const isManual = mode === "manual";
+  if (!isManual && !["ai", "research", "hybrid"].includes(mode)) {
+    throw new Error("generation_mode must be manual, ai, research, or hybrid.");
+  }
+
+  let research = [];
+  let schema;
+  let instructions;
+  let modelInput;
+  let generationMode;
+
+  if (isManual) {
+    const brief = String(input.brief || input.story_brief || "").trim();
+    const sourceMaterial = String(input.source_material || input.sources || "").trim();
+    if (brief.length < 30) throw new Error("For manual mode, provide a factual brief of at least 30 characters.");
+    if (sourceMaterial.length < 20) throw new Error("For manual mode, provide source material or verification evidence of at least 20 characters.");
+
+    schema = MANUAL_STORY_SCHEMA;
+    generationMode = "manual";
+    instructions = [
+      "You are the editorial writer for Global Development and Opportunity Foundation (GDOF).",
+      "Turn the supplied factual brief into a clear, dignified nonprofit story draft.",
+      "Use only facts in the brief and source material. Do not invent names, quotations, statistics, dates, locations, beneficiaries, GDOF activities, results, or funding.",
+      "Do not claim GDOF delivered assistance or achieved an outcome unless the supplied material explicitly proves it.",
+      "If a fact is uncertain or unsupported, omit it or clearly qualify it. Never disguise an assumption as a fact.",
+      "Use respectful, people-first language and protect vulnerable people's privacy.",
+      "Choose exactly one category_slug from the schema. Write a concise title, a 2-3 sentence summary, and a coherent full_story.",
+      "verification_notes must state what information was supplied, what remains unverified, and what an editor should check before publication.",
+      "This is an unpublished draft requiring human editorial review.",
+      "GDOF categories: " + CATEGORIES.map((item) => item.slug + " = " + item.name).join("; "),
+    ].join("\n");
+    modelInput = "FACTUAL BRIEF:\n" + brief + "\n\nSOURCE MATERIAL / VERIFICATION EVIDENCE:\n" + sourceMaterial + "\n\nOPTIONAL REFERENCE URL:\n" + String(input.external_reference_url || "Not supplied");
+  } else {
+    requiredEnv(env, ["RELIEFWEB_APPNAME"]);
+    research = await getResearch(env, input.research_query);
+    if (!research.length) throw new Error("ReliefWeb returned no matching reports. Try a broader research query.");
+
+    const researchText = research.map((item, index) => [
       "SOURCE " + (index + 1),
       "Title: " + item.title,
       "URL: " + item.url,
@@ -167,22 +217,24 @@ async function generateStory(env, input = {}) {
       "Publisher: " + item.source,
       "Themes: " + item.themes.join(", "),
       "Extract: " + item.body,
-    ].join("\n")
-  ).join("\n\n");
+    ].join("\n")).join("\n\n");
 
-  const instructions = [
-    "You are the editorial research and impact-story writer for Global Development and Opportunity Foundation, Inc. (GDOF).",
-    "Write an original, responsible, evidence-grounded programme story suitable for a nonprofit audience.",
-    "Use only facts supported by the supplied source material. Never invent beneficiaries, names, quotations, statistics, locations, dates, GDOF activities, outcomes, funding, or direct involvement by GDOF.",
-    "If sources describe a general humanitarian issue rather than a GDOF project, frame the result as a contextual issue brief or proposed area of response, not as an achievement by GDOF.",
-    "Do not imply that GDOF delivered assistance unless the source material explicitly establishes that fact.",
-    "Avoid sensationalism, exploitative descriptions, identifying vulnerable people, and unsupported claims. Use dignified, people-first language.",
-    "Choose exactly one category slug from the provided schema. Write a concise title, a 2-3 sentence summary, and a coherent full story with useful context and practical implications.",
-    "The source_notes field must identify the evidence used and its limitations. Include source names, dates, and URLs in that field.",
-    "If the supplied sources do not support a credible story, say so in source_notes and keep the story cautious rather than filling gaps.",
-    "This story is a draft for editorial approval. Do not state or imply that it has been approved or published.",
-    "GDOF programme categories: " + CATEGORIES.map((item) => item.slug + " = " + item.name).join("; "),
-  ].join("\n");
+    schema = RESEARCH_STORY_SCHEMA;
+    generationMode = mode === "hybrid" ? "hybrid" : "ai";
+    instructions = [
+      "You are the editorial research and impact-story writer for Global Development and Opportunity Foundation (GDOF).",
+      "Write an original, responsible, evidence-grounded nonprofit story draft.",
+      "Use only facts supported by the supplied ReliefWeb material. Never invent beneficiaries, names, quotations, statistics, locations, dates, GDOF activities, outcomes, funding, or direct involvement by GDOF.",
+      "If sources describe a general humanitarian issue rather than a GDOF project, frame the result as a contextual issue brief or proposed area of response, not as a GDOF achievement.",
+      "Do not imply GDOF delivered assistance unless the source material explicitly establishes that fact.",
+      "Avoid sensationalism and protect vulnerable people's privacy. Use dignified, people-first language.",
+      "Choose exactly one category_slug from the schema. Write a concise title, a 2-3 sentence summary, and a coherent full_story.",
+      "source_notes must identify the evidence used, source names, dates, URLs, and limitations.",
+      "This is an unpublished draft requiring human editorial review.",
+      "GDOF categories: " + CATEGORIES.map((item) => item.slug + " = " + item.name).join("; "),
+    ].join("\n");
+    modelInput = "Create one evidence-grounded GDOF story draft from these ReliefWeb records:\n\n" + researchText;
+  }
 
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
@@ -194,22 +246,22 @@ async function generateStory(env, input = {}) {
       model: env.OPENAI_MODEL || "gpt-6.2-sol",
       store: false,
       instructions,
-      input: "Create one evidence-grounded GDOF impact story draft from these ReliefWeb research records:\n\n" + researchText,
-      max_output_tokens: 2200,
+      input: modelInput,
+      max_output_tokens: 2600,
       text: {
         format: {
           type: "json_schema",
-          name: "gdof_impact_story",
+          name: isManual ? "gdof_manual_story" : "gdof_research_story",
           strict: true,
-          schema: STORY_SCHEMA,
+          schema,
         },
       },
     }),
   });
+
   const responseData = await response.json();
   if (!response.ok) {
-    const detail = responseData.error?.message || "OpenAI request failed";
-    throw new Error("OpenAI error (" + response.status + "): " + detail);
+    throw new Error("OpenAI error (" + response.status + "): " + (responseData.error?.message || "Story generation failed"));
   }
 
   const draft = JSON.parse(extractOutputText(responseData));
@@ -225,26 +277,35 @@ async function generateStory(env, input = {}) {
     country: item.country || null,
   }));
 
-  const inserted = await supabaseRequest(env, "stories?select=id,category_slug,title,summary,full_story,status,created_at", {
-    method: "POST",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify({
-      category_slug: category.slug,
-      generation_mode: "ai",
-      title: draft.title,
-      summary: draft.summary,
-      full_story: draft.full_story,
-      media: sourceMedia,
-      external_reference_url: research[0]?.url || null,
-      status: "PENDING_APPROVAL",
-    }),
-  });
+  const storyRecord = {
+    category_slug: category.slug,
+    generation_mode: generationMode,
+    title: draft.title,
+    summary: draft.summary,
+    full_story: draft.full_story,
+    media: sourceMedia,
+    external_reference_url: input.external_reference_url || research[0]?.url || null,
+    status: "PENDING_APPROVAL",
+  };
+  if (isManual) storyRecord.verification_notes = draft.verification_notes;
+  else storyRecord.source_notes = draft.source_notes;
+
+  const inserted = await supabaseRequest(env,
+    "stories?select=id,category_slug,generation_mode,title,summary,full_story,verification_notes,source_notes,status,created_at",
+    {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify(storyRecord),
+    }
+  );
 
   return {
     story: Array.isArray(inserted) ? inserted[0] : inserted,
     category,
+    generation_mode: generationMode,
     source_count: research.length,
-    source_notes: draft.source_notes,
+    verification_notes: draft.verification_notes || null,
+    source_notes: draft.source_notes || null,
   };
 }
 
