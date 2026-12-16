@@ -62,7 +62,7 @@ npx wrangler deploy
 
 - \`GET /api/v1/health\`: health check
 - \`GET /api/v1/stories?limit=5\`: published stories; requires partner \`x-api-key\`
-- \`POST /api/v1/manage\`: admin actions \`generate_now\`, \`create_key\`, \`create_integration\`, \`list_integrations\`, \`revoke_integration\`, \`deliver_websites\`, \`add_webhook\`
+- \`POST /api/v1/manage\`: admin actions \`generate_now\`, \`create_key\`, \`create_integration\`, \`list_integrations\`, \`revoke_integration\`, \`deliver_websites\`, \`list_keys\`, \`revoke_key\` (\`add_webhook\` is deprecated and returns 410)
 - \`POST /api/v1/generate\`: generate a draft from ReliefWeb research
 - \`POST /api/v1/deliver\`: manually retry pending delivery queue entries
 
@@ -270,3 +270,42 @@ The editor routes call database functions with the editor's own access token, so
 ### Rolling back the Stage 3 database changes
 
 Roll back the Stage 3 frontend and Worker first. Delete every file in the `story-media` bucket through the Storage API or dashboard, then run `supabase/rollback/20261218000001_down.sql`. It stops without changing anything if files remain. It **deletes image records, captions, chapters and image history**, restores the Stage 2 `review_story()`, and removes the empty bucket. Then remove `supabase/migrations/20261218000001_media_and_chapters.sql`. Run it before any Stage 2 or Stage 1 rollback script.
+
+## Integrations and security (Stage 4)
+
+**Admin access.** Admin routes (`/api/v1/manage`, `/api/v1/generate`, `/api/v1/deliver`) accept either:
+
+- a signed-in Supabase user whose `profiles.role` is `admin` (`authorization: Bearer <access token>`). PostgreSQL checks the role. The **API & Admin** tab uses this; it no longer asks for the admin secret.
+- the shared `x-admin-secret` header, kept for scripts. It is compared in constant time.
+
+New admin actions: `list_keys` and `revoke_key` (partner read keys). A revoked key stops working immediately.
+
+**Audit log.** Partner key and website integration changes (create and revoke), and refused webhook registrations, are recorded in `admin_audit_log` with the actor (admin user or `admin_secret`), action, target and time. It is append-only; only admins can read it.
+
+**CORS.**
+
+| Routes | Browser access |
+|---|---|
+| Public: `GET /api/v1/health`, `GET /api/v1/stories`, `GET /api/v1/media/:id` | Origins in `CORS_ORIGIN` (default `*`) |
+| Admin and editor: `/api/v1/manage`, `/generate`, `/deliver`, `/api/v1/media/upload`, `/suggest`, `/preview-url` | Only origins listed in `ALLOWED_ORIGIN`. If it is not set, same-origin only. |
+
+Before deploying, set `ALLOWED_ORIGIN` on the Worker to the admin site's origin (for example `https://stories.example.org`), unless the admin site is served from the Worker's own origin.
+
+**Outbound URL rules (SSRF protection).** Website integration endpoints must:
+
+- use `https` on the standard port, with no username or password in the URL;
+- use a public domain name: IP addresses, `localhost`, and `.local`, `.localhost`, `.internal`, `.home.arpa`, `.lan`, `.intranet` names are refused.
+
+The URL is checked when an integration is created **and again before every delivery**, so older stored URLs are covered. Deliveries do not follow redirects (a redirect counts as a failed attempt) and time out after 15 seconds. The legacy main-site delivery uses the same redirect and timeout rules. Workers cannot resolve DNS before connecting, so a public name that points at a private address is not detected here; Cloudflare does not route Worker requests to private networks.
+
+**Errors.** Public routes return generic error messages; details go to the Worker log. Admin routes keep detailed errors.
+
+**Partner webhooks are deprecated.** Nothing was ever delivered to them. `add_webhook` now returns `410 Gone`, and `partner_webhooks` is read-only for every role. Existing rows are kept. Use website integrations instead. The table will be dropped in a later stage once production data is confirmed empty or exported.
+
+**Local test mode.** `LOCAL_TEST_MODE=true` lets deliveries go to `http://127.0.0.1`/`localhost` for local tests. It is ignored unless `SUPABASE_URL` itself is local. Never set it in production.
+
+**Not covered yet:** rate limiting (needs Cloudflare bindings in `wrangler.toml`) and disabling open sign-up (an Auth setting). New accounts get the `researcher` role, which sees only what the public sees.
+
+### Rolling back the Stage 4 database changes
+
+Roll back the Stage 4 Worker and frontend first, then run `supabase/rollback/20261219000001_down.sql`. It **deletes the admin audit log** and makes `partner_webhooks` writable again (its rows were never changed). Then remove `supabase/migrations/20261219000001_integrations_security.sql`. Run it before any Stage 3, 2 or 1 rollback script.

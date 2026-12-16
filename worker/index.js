@@ -42,17 +42,46 @@ function json(data, status = 200, headers = {}) {
   });
 }
 
+const EDITOR_MEDIA_ROUTES = ["/api/v1/media/upload", "/api/v1/media/suggest", "/api/v1/media/preview-url"];
+
+// Public routes may be called from any website (CORS_ORIGIN, default "*").
+// Admin and editor routes only send CORS headers for origins in ALLOWED_ORIGIN;
+// without it they work only from the same origin.
+function isPublicRoute(pathname) {
+  return pathname === "/api/v1/health"
+    || pathname === "/api/v1/stories"
+    || (pathname.startsWith("/api/v1/media/") && !EDITOR_MEDIA_ROUTES.includes(pathname));
+}
+
+function originList(value) {
+  return String(value || "").split(",").map((item) => item.trim()).filter(Boolean);
+}
+
 function corsHeaders(request, env) {
   const origin = request.headers.get("Origin") || "";
-  const allowed = (env.CORS_ORIGIN || "*").split(",").map((item) => item.trim());
-  const allowOrigin = allowed.includes("*") ? "*" : (allowed.includes(origin) ? origin : allowed[0] || "null");
-  return {
-    "access-control-allow-origin": allowOrigin,
+  const pathname = new URL(request.url).pathname;
+  const common = {
     "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type, x-admin-secret, x-api-key, authorization",
     "access-control-max-age": "86400",
     vary: "Origin",
   };
+  if (isPublicRoute(pathname)) {
+    const allowed = originList(env.CORS_ORIGIN || "*");
+    const allowOrigin = allowed.includes("*") ? "*" : (allowed.includes(origin) ? origin : allowed[0] || "null");
+    return {
+      ...common,
+      "access-control-allow-origin": allowOrigin,
+      "access-control-allow-headers": "content-type, x-api-key",
+    };
+  }
+  if (origin && originList(env.ALLOWED_ORIGIN).includes(origin)) {
+    return {
+      ...common,
+      "access-control-allow-origin": origin,
+      "access-control-allow-headers": "content-type, x-admin-secret, authorization",
+    };
+  }
+  return { vary: "Origin" };
 }
 
 function withCors(response, request, env) {
@@ -70,13 +99,14 @@ function requiredEnv(env, names) {
   if (missing.length) throw new Error("Missing Worker secrets/configuration: " + missing.join(", "));
 }
 
-function safeEqual(a, b) {
-  const left = new TextEncoder().encode(String(a || ""));
-  const right = new TextEncoder().encode(String(b || ""));
-  if (left.length !== right.length) return false;
+// Constant-time comparison: both values are hashed first, so neither the
+// content nor the length of the secret affects timing.
+async function safeEqual(a, b) {
+  const left = await sha256(String(a || ""));
+  const right = await sha256(String(b || ""));
   let result = 0;
-  for (let i = 0; i < left.length; i++) result |= left[i] ^ right[i];
-  return result === 0;
+  for (let i = 0; i < left.length; i++) result |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return result === 0 && String(b || "").length > 0;
 }
 
 async function sha256(value) {
@@ -114,13 +144,100 @@ async function supabaseRequest(env, path, options = {}) {
   return data;
 }
 
+function jwtClaims(token) {
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(atob(part + "=".repeat((4 - (part.length % 4)) % 4)));
+  } catch {
+    return {};
+  }
+}
+
+// Admin access: a signed-in Supabase admin (role checked by PostgreSQL), or
+// the shared ADMIN_SECRET (kept for scripts). Returns { response } on refusal
+// or { actor } on success.
 async function authenticateAdmin(request, env) {
+  const token = bearerToken(request);
+  if (token) {
+    let isAdmin;
+    try {
+      isAdmin = await userRpc(env, token, "is_story_admin");
+    } catch {
+      return { response: json({ error: "Unauthorized" }, 401) };
+    }
+    if (isAdmin !== true) return { response: json({ error: "Only admins can use this action." }, 403) };
+    // The token was verified by PostgREST in the call above.
+    const claims = jwtClaims(token);
+    return { actor: { actor_type: "admin_user", actor_id: claims.sub || null, actor_email: claims.email || null } };
+  }
+
   requiredEnv(env, ["ADMIN_SECRET"]);
   const supplied = request.headers.get("x-admin-secret") || "";
-  if (!safeEqual(supplied, env.ADMIN_SECRET)) {
-    return json({ error: "Unauthorized" }, 401);
+  if (!supplied || !(await safeEqual(supplied, env.ADMIN_SECRET))) {
+    return { response: json({ error: "Unauthorized" }, 401) };
   }
-  return null;
+  return { actor: { actor_type: "admin_secret", actor_id: null, actor_email: null } };
+}
+
+async function auditAdminAction(env, actor, action, targetId, detail = {}) {
+  await supabaseRequest(env, "admin_audit_log", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      actor_type: actor.actor_type,
+      actor_id: actor.actor_id,
+      actor_email: actor.actor_email,
+      action,
+      target_id: targetId ? String(targetId) : null,
+      detail,
+    }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Outbound URL safety (SSRF protection) for integration endpoints.
+// ---------------------------------------------------------------------------
+const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".lan", ".intranet"];
+
+// LOCAL_TEST_MODE only takes effect when SUPABASE_URL itself is local, so it
+// can never relax these checks against a hosted project.
+function isLocalTestMode(env) {
+  if (env.LOCAL_TEST_MODE !== "true") return false;
+  try {
+    const host = new URL(env.SUPABASE_URL).hostname;
+    return host === "127.0.0.1" || host === "localhost";
+  } catch {
+    return false;
+  }
+}
+
+function checkOutboundUrl(raw, env) {
+  let parsed;
+  try { parsed = new URL(raw); } catch { throw new Error("A valid HTTPS endpoint URL is required."); }
+  if (isLocalTestMode(env) && parsed.protocol === "http:" && ["127.0.0.1", "localhost"].includes(parsed.hostname)) {
+    return parsed;
+  }
+  if (parsed.protocol !== "https:") throw new Error("Integration endpoints must use HTTPS.");
+  if (parsed.username || parsed.password) throw new Error("Endpoint URLs must not contain a username or password.");
+  if (parsed.port && parsed.port !== "443") throw new Error("Endpoint URLs must use the standard HTTPS port.");
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  // The URL parser normalises decimal, octal and hex IPv4 forms to dotted form.
+  if (host.startsWith("[") || host.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    throw new Error("Endpoint URLs must use a domain name, not an IP address.");
+  }
+  if (!host.includes(".") || host === "localhost" || BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    throw new Error("Endpoint URLs must use a public domain name.");
+  }
+  return parsed;
+}
+
+// Outbound delivery: no redirects (a redirect could point anywhere) and a timeout.
+async function safeDeliveryFetch(url, options) {
+  const response = await fetch(url, { ...options, redirect: "manual", signal: AbortSignal.timeout(15000) });
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error("Destination redirected (" + response.status + "); redirects are not followed.");
+  }
+  return response;
 }
 
 async function getResearch(env, queryText) {
@@ -336,9 +453,7 @@ async function decryptApiKey(env, value) {
 
 async function createWebsiteIntegration(env, siteName, endpointUrl) {
   if (!siteName || !String(siteName).trim()) throw new Error("site_name is required.");
-  let parsed;
-  try { parsed = new URL(endpointUrl); } catch { throw new Error("A valid HTTPS endpoint URL is required."); }
-  if (parsed.protocol !== "https:") throw new Error("Integration endpoints must use HTTPS.");
+  const parsed = checkOutboundUrl(endpointUrl, env);
   const apiKey = randomApiKey();
   const rows = await supabaseRequest(env, "website_integrations?select=id,site_name,endpoint_url,api_key_prefix,is_active,created_at", {
     method: "POST",
@@ -408,8 +523,9 @@ async function deliverWebsiteStories(env, limit = 10) {
       continue;
     }
     try {
+      checkOutboundUrl(integration.endpoint_url, env);
       const apiKey = await decryptApiKey(env, integration.api_key_encrypted);
-      const response = await fetch(integration.endpoint_url, {
+      const response = await safeDeliveryFetch(integration.endpoint_url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -470,19 +586,33 @@ async function createPartnerKey(env, clientName) {
   return { api_key: apiKey, record: Array.isArray(rows) ? rows[0] : rows };
 }
 
-async function registerWebhook(env, targetUrl) {
-  let parsed;
-  try { parsed = new URL(targetUrl); } catch { throw new Error("A valid webhook URL is required."); }
-  if (parsed.protocol !== "https:") throw new Error("Webhook URLs must use HTTPS.");
-  const rows = await supabaseRequest(env, "partner_webhooks?select=id,target_url,created_at", {
-    method: "POST",
+async function listPartnerKeys(env) {
+  return await supabaseRequest(env,
+    "api_keys?select=id,client_name,key_prefix,created_at,revoked_at&order=created_at.desc"
+  );
+}
+
+async function revokePartnerKey(env, id) {
+  if (!id || !UUID_RE.test(String(id))) throw new Error("A valid key ID is required.");
+  const rows = await supabaseRequest(env, "api_keys?id=eq." + id + "&revoked_at=is.null&select=id", {
+    method: "PATCH",
     headers: { Prefer: "return=representation" },
-    body: JSON.stringify({ target_url: parsed.toString(), is_active: true }),
+    body: JSON.stringify({ revoked_at: new Date().toISOString() }),
   });
-  return Array.isArray(rows) ? rows[0] : rows;
+  if (!rows?.length) throw new Error("Key not found or already revoked.");
+  return { id, revoked: true };
 }
 
 async function listPublishedStories(request, env) {
+  try {
+    return await listPublishedStoriesInner(request, env);
+  } catch (error) {
+    console.error("GET /api/v1/stories failed:", error.message);
+    return json({ error: "The story service is temporarily unavailable." }, 503);
+  }
+}
+
+async function listPublishedStoriesInner(request, env) {
   const apiKey = request.headers.get("x-api-key");
   if (!apiKey) return json({ error: "An x-api-key is required." }, 401);
   const keyHash = await sha256(apiKey);
@@ -516,7 +646,7 @@ async function deliverPending(env, limit = 10) {
       body: JSON.stringify({ delivery_status: "SENDING", attempt_count: (item.attempt_count || 0) + 1, last_error: null }),
     });
     try {
-      const response = await fetch(env.MAIN_SITE_INGEST_URL, {
+      const response = await safeDeliveryFetch(env.MAIN_SITE_INGEST_URL, {
         method: "POST",
         headers: { "content-type": "application/json", "x-gdof-delivery-secret": env.MAIN_SITE_INGEST_SECRET },
         body: JSON.stringify(item.payload),
@@ -549,8 +679,9 @@ async function deliverPending(env, limit = 10) {
 }
 
 async function handleManage(request, env) {
-  const unauthorized = await authenticateAdmin(request, env);
-  if (unauthorized) return unauthorized;
+  const auth = await authenticateAdmin(request, env);
+  if (auth.response) return auth.response;
+  const actor = auth.actor;
   const body = await readJson(request);
   if (!body || typeof body.action !== "string") return json({ error: "A valid action is required." }, 400);
 
@@ -561,24 +692,36 @@ async function handleManage(request, env) {
     }
     if (body.action === "create_key") {
       const result = await createPartnerKey(env, body.client_name);
+      await auditAdminAction(env, actor, "create_key", result.record?.id, { client_name: result.record?.client_name, key_prefix: result.record?.key_prefix });
       return json({ message: "Partner API key created. Copy it now; it cannot be retrieved later.", ...result }, 201);
     }
     if (body.action === "create_integration") {
       const result = await createWebsiteIntegration(env, body.site_name, body.endpoint_url);
+      await auditAdminAction(env, actor, "create_integration", result.integration?.id, { site_name: result.integration?.site_name, endpoint_url: result.integration?.endpoint_url });
       return json({ message: "Website integration created. Copy the API key now; it cannot be retrieved later.", ...result }, 201);
     }
     if (body.action === "list_integrations") {
       return json({ integrations: await listWebsiteIntegrations(env) });
     }
     if (body.action === "revoke_integration") {
-      return json({ message: "Website integration revoked.", integration: await revokeWebsiteIntegration(env, body.integration_id) });
+      const integration = await revokeWebsiteIntegration(env, body.integration_id);
+      await auditAdminAction(env, actor, "revoke_integration", integration.id);
+      return json({ message: "Website integration revoked.", integration });
+    }
+    if (body.action === "list_keys") {
+      return json({ keys: await listPartnerKeys(env) });
+    }
+    if (body.action === "revoke_key") {
+      const key = await revokePartnerKey(env, body.key_id);
+      await auditAdminAction(env, actor, "revoke_key", key.id);
+      return json({ message: "Partner API key revoked.", key });
     }
     if (body.action === "deliver_websites") {
       return json(await deliverWebsiteStories(env, Number(body.limit || 10)));
     }
     if (body.action === "add_webhook") {
-      const webhook = await registerWebhook(env, body.target_url);
-      return json({ message: "Webhook registered.", webhook }, 201);
+      await auditAdminAction(env, actor, "add_webhook_refused", null, { target_url: String(body.target_url || "").slice(0, 500) });
+      return json({ error: "Partner webhooks are deprecated and no longer accepted. Use a website integration instead." }, 410);
     }
     return json({ error: "Unsupported admin action." }, 400);
   } catch (error) {
@@ -587,8 +730,8 @@ async function handleManage(request, env) {
 }
 
 async function handleGenerate(request, env) {
-  const unauthorized = await authenticateAdmin(request, env);
-  if (unauthorized) return unauthorized;
+  const auth = await authenticateAdmin(request, env);
+  if (auth.response) return auth.response;
   const body = await readJson(request) || {};
   try {
     const result = await generateStory(env, body);
@@ -599,8 +742,8 @@ async function handleGenerate(request, env) {
 }
 
 async function handleDeliver(request, env) {
-  const unauthorized = await authenticateAdmin(request, env);
-  if (unauthorized) return unauthorized;
+  const auth = await authenticateAdmin(request, env);
+  if (auth.response) return auth.response;
   const body = await readJson(request) || {};
   try {
     return json(await deliverPending(env, Number(body.limit || 10)));
@@ -893,12 +1036,18 @@ export default {
       } else if (url.pathname === "/api/v1/media/preview-url" && request.method === "POST") {
         response = await handleMedia(mediaPreviewUrl, request, env);
       } else if (url.pathname.startsWith("/api/v1/media/") && request.method === "GET") {
-        response = await handleMedia(() => servePublicMedia(url.pathname.slice("/api/v1/media/".length), env), request, env);
+        try {
+          response = await servePublicMedia(url.pathname.slice("/api/v1/media/".length), env);
+        } catch (error) {
+          console.error("GET /api/v1/media failed:", error.message);
+          response = json({ error: "The image is temporarily unavailable." }, 503);
+        }
       } else {
         response = json({ error: "Not found" }, 404);
       }
     } catch (error) {
-      response = json({ error: error.message || "Internal server error" }, 500);
+      console.error("Unhandled error:", error && error.message);
+      response = json({ error: "Internal server error" }, 500);
     }
     return withCors(response, request, env);
   },

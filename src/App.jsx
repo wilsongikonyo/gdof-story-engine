@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  BookOpen, Key, Sparkles, Webhook,
+  BookOpen, Key, Sparkles,
   Copy, Check, Plus, RefreshCw,
   Heart, GraduationCap, Users, Briefcase,
   Globe, ShieldCheck, PawPrint, ClipboardCheck, UserCog, LogIn, LogOut
@@ -11,6 +11,8 @@ import SignIn from './components/SignIn';
 import ReviewQueue from './components/ReviewQueue';
 import UserRoles from './components/UserRoles';
 import StoryChapters from './components/StoryChapters';
+import PartnerKeys from './components/PartnerKeys';
+import { adminRequest } from './lib/admin';
 
 // Worker base URL. Empty means same origin (the Vite dev server proxies /api).
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
@@ -33,13 +35,11 @@ export default function App() {
   const [stories, setStories] = useState([]);
   const [selectedPillar, setSelectedPillar] = useState(0);
   const [activeTab, setActiveTab] = useState('stories');
-  const [adminSecret, setAdminSecret] = useState('');
   const [clientName, setClientName] = useState('');
   const [siteName, setSiteName] = useState('');
   const [endpointUrl, setEndpointUrl] = useState('');
   const [integrations, setIntegrations] = useState([]);
   const [generatedKey, setGeneratedKey] = useState('');
-  const [webhookUrl, setWebhookUrl] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -95,30 +95,13 @@ export default function App() {
     fetchStories();
   }, [selectedPillar]);
 
+  // Admin actions use the signed-in admin's token (see src/lib/admin.js).
   async function handleAdminAction(action, payload = {}) {
-    if (!adminSecret.trim()) {
-      setStatusMsg('Enter your admin secret first.');
-      return;
-    }
-
     setLoading(true);
     setStatusMsg('');
 
     try {
-      const response = await fetch(`${API_BASE_URL}/api/v1/manage`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-secret': adminSecret,
-        },
-        body: JSON.stringify({ action, ...payload }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Request failed');
-      }
+      const data = await adminRequest(action, payload);
 
       if (action === 'create_key') {
         setGeneratedKey(data.api_key);
@@ -144,11 +127,6 @@ export default function App() {
         loadIntegrations();
       }
 
-      if (action === 'add_webhook') {
-        setWebhookUrl('');
-        setStatusMsg('Webhook registered successfully.');
-      }
-
       if (action === 'generate_now') {
         setStatusMsg('Story generated. It will require editorial approval before publication.');
         fetchStories();
@@ -161,11 +139,8 @@ export default function App() {
   }
 
   async function loadIntegrations() {
-    if (!adminSecret.trim()) { setStatusMsg('Enter your admin secret first.'); return; }
     try {
-      const response = await fetch(`${API_BASE_URL}/api/v1/manage`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-secret': adminSecret }, body: JSON.stringify({ action: 'list_integrations' }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not load integrations');
+      const data = await adminRequest('list_integrations');
       setIntegrations(data.integrations || []);
     } catch (error) { setStatusMsg('Error: ' + error.message); }
   }
@@ -399,22 +374,17 @@ export default function App() {
               </button>
             </section>
 
+            {!auth.isAdmin ? (
+              <section className="bg-white border rounded-2xl p-6 space-y-3">
+                <h2 className="text-xl font-bold">Administrator Controls</h2>
+                <p className="text-sm text-slate-500">
+                  {auth.user ? 'Your account does not have the admin role.' : 'Sign in with an admin account to generate stories and manage keys and website integrations.'}
+                </p>
+              </section>
+            ) : (
             <section className="bg-white border rounded-2xl p-6 space-y-5">
               <h2 className="text-xl font-bold">Administrator Controls</h2>
-
-              <div>
-                <label className="text-sm font-semibold block mb-2">
-                  Admin Secret
-                </label>
-                <input
-                  type="password"
-                  value={adminSecret}
-                  onChange={(e) => setAdminSecret(e.target.value)}
-                  placeholder="Enter your ADMIN_SECRET"
-                  autoComplete="off"
-                  className="w-full border rounded-lg px-4 py-3 text-sm"
-                />
-              </div>
+              <p className="text-xs text-slate-500">Signed in as {auth.user?.email}. Key and integration changes are recorded in the admin audit log.</p>
 
               <div className="border-t pt-5 space-y-3">
                 <h3 className="font-semibold text-sm">Story Generation Studio</h3>
@@ -447,7 +417,7 @@ export default function App() {
                   </>
                 )}
                 <button
-                  disabled={loading || !adminSecret || (generationMode === 'manual' && (manualBrief.trim().length < 30 || sourceMaterial.trim().length < 20))}
+                  disabled={loading || (generationMode === 'manual' && (manualBrief.trim().length < 30 || sourceMaterial.trim().length < 20))}
                   onClick={() => handleAdminAction('generate_now', generationMode === 'manual'
                     ? { generation_mode: 'manual', brief: manualBrief, source_material: sourceMaterial, external_reference_url: referenceUrl }
                     : { generation_mode: 'ai', research_query: researchQuery })}
@@ -464,7 +434,7 @@ export default function App() {
                 <p className="text-xs text-slate-500 mb-3">Each website receives its own API key. Story Engine sends new stories to its HTTPS endpoint.</p>
                 <input value={siteName} onChange={(e) => setSiteName(e.target.value)} placeholder="Website name (e.g. GDOF Main Website)" className="w-full border rounded-lg px-3 py-2 text-sm mb-2" />
                 <input type="url" value={endpointUrl} onChange={(e) => setEndpointUrl(e.target.value)} placeholder="https://example.org/api/story-ingest" className="w-full border rounded-lg px-3 py-2 text-sm mb-2" />
-                <button disabled={loading || !adminSecret || !siteName.trim() || !endpointUrl.trim()} onClick={() => handleAdminAction('create_integration', { site_name: siteName, endpoint_url: endpointUrl })} className="bg-emerald-800 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50 flex items-center gap-2">
+                <button disabled={loading || !siteName.trim() || !endpointUrl.trim()} onClick={() => handleAdminAction('create_integration', { site_name: siteName, endpoint_url: endpointUrl })} className="bg-emerald-800 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50 flex items-center gap-2">
                   <Plus size={16} /> Create website API key
                 </button>
                 {generatedKey && (
@@ -477,7 +447,7 @@ export default function App() {
                 <div className="border-t mt-5 pt-4">
                   <div className="flex justify-between items-center mb-3">
                     <h3 className="font-semibold text-sm">Registered Websites</h3>
-                    <button onClick={loadIntegrations} disabled={!adminSecret || loading} className="text-xs underline text-emerald-800">Refresh</button>
+                    <button onClick={loadIntegrations} disabled={loading} className="text-xs underline text-emerald-800">Refresh</button>
                   </div>
                   {integrations.length === 0 ? <p className="text-xs text-slate-500">No integrations loaded. Select Refresh to view registered websites.</p> : integrations.map((site) => (
                     <div key={site.id} className="border rounded-lg p-3 mb-2 text-xs">
@@ -490,30 +460,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="border-t pt-5">
-                <h3 className="font-semibold text-sm mb-3">
-                  Register Partner Webhook
-                </h3>
-
-                <div className="flex gap-2">
-                  <input
-                    type="url"
-                    value={webhookUrl}
-                    onChange={(e) => setWebhookUrl(e.target.value)}
-                    placeholder="https://partner.example/webhook"
-                    className="flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm"
-                  />
-                  <button
-                    disabled={loading || !adminSecret || !webhookUrl}
-                    onClick={() => handleAdminAction('add_webhook', {
-                      target_url: webhookUrl
-                    })}
-                    className="bg-slate-900 text-white px-4 rounded-lg disabled:opacity-50"
-                  >
-                    <Webhook size={17} />
-                  </button>
-                </div>
-              </div>
+              <PartnerKeys onCopy={copyText} />
 
               {statusMsg && (
                 <div className="bg-slate-100 rounded-lg p-3 text-sm break-words">
@@ -521,6 +468,7 @@ export default function App() {
                 </div>
               )}
             </section>
+            )}
           </div>
         )}
       </main>
