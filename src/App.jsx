@@ -3,9 +3,13 @@ import {
   BookOpen, Key, Sparkles, Webhook,
   Copy, Check, Plus, RefreshCw,
   Heart, GraduationCap, Users, Briefcase,
-  Globe, ShieldCheck, PawPrint
+  Globe, ShieldCheck, PawPrint, ClipboardCheck, UserCog, LogIn, LogOut
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
+import { useSession, signOut } from './lib/auth';
+import SignIn from './components/SignIn';
+import ReviewQueue from './components/ReviewQueue';
+import UserRoles from './components/UserRoles';
 
 // Worker base URL. Empty means same origin (the Vite dev server proxies /api).
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
@@ -44,6 +48,14 @@ export default function App() {
   const [manualBrief, setManualBrief] = useState('');
   const [sourceMaterial, setSourceMaterial] = useState('');
   const [referenceUrl, setReferenceUrl] = useState('');
+  const auth = useSession();
+
+  // Leave editor-only tabs when the user signs out or loses the role.
+  useEffect(() => {
+    if (activeTab === 'review' && !auth.isEditor) setActiveTab(auth.user ? 'stories' : 'signin');
+    if (activeTab === 'users' && !auth.isAdmin) setActiveTab('stories');
+    if (activeTab === 'signin' && auth.isEditor) setActiveTab('review');
+  }, [auth.user?.id, auth.role]);
 
   async function fetchStories() {
     if (!supabase) {
@@ -186,7 +198,7 @@ export default function App() {
             </p>
           </div>
 
-          <nav className="flex gap-2 items-center">
+          <nav className="flex flex-wrap gap-2 items-center">
             <button
               onClick={() => setActiveTab('stories')}
               className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
@@ -208,13 +220,60 @@ export default function App() {
             >
               <Key size={17} /> API & Admin
             </button>
+
+            {auth.isEditor && (
+              <button
+                onClick={() => setActiveTab('review')}
+                className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
+                  activeTab === 'review' ? 'bg-white text-emerald-950' : 'bg-emerald-900 text-white'
+                }`}
+              >
+                <ClipboardCheck size={17} /> Review
+              </button>
+            )}
+
+            {auth.isAdmin && (
+              <button
+                onClick={() => setActiveTab('users')}
+                className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
+                  activeTab === 'users' ? 'bg-white text-emerald-950' : 'bg-emerald-900 text-white'
+                }`}
+              >
+                <UserCog size={17} /> Users
+              </button>
+            )}
+
+            {supabase && (auth.user ? (
+              <button
+                onClick={() => signOut()}
+                title={auth.user.email}
+                className="rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center bg-emerald-900 text-white"
+              >
+                <LogOut size={17} /> Sign out
+              </button>
+            ) : (
+              <button
+                onClick={() => setActiveTab('signin')}
+                className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
+                  activeTab === 'signin' ? 'bg-white text-emerald-950' : 'bg-emerald-900 text-white'
+                }`}
+              >
+                <LogIn size={17} /> Sign in
+              </button>
+            ))}
           </nav>
         </div>
       </header>
 
       <main className="max-w-7xl mx-auto px-5 py-10">
 
-        {activeTab === 'stories' ? (
+        {activeTab === 'signin' ? (
+          <SignIn onSignedIn={() => setActiveTab('stories')} />
+        ) : activeTab === 'review' && auth.isEditor ? (
+          <ReviewQueue />
+        ) : activeTab === 'users' && auth.isAdmin ? (
+          <UserRoles currentUserId={auth.user?.id} />
+        ) : activeTab === 'stories' ? (
           <>
             <div className="mb-8">
               <h2 className="text-2xl font-bold">Our Impact Stories</h2>

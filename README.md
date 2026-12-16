@@ -193,3 +193,47 @@ Scripts in `supabase/rollback/` undo the Stage 1 migrations. They never run auto
 2. `supabase/rollback/20261216000001_down.sql` (**deletes all `source_notes` / `verification_notes` data**, so take a backup first)
 
 Then remove the two `20261216*` migration files.
+
+## Editorial workflow (Stage 2)
+
+Editors and admins review stories in the **Review** tab after signing in with email and password (Supabase Auth).
+
+```
+PENDING_APPROVAL --approve--> APPROVED --publish--> PUBLISHED
+       |                          |
+       +---------reject-----------+--> REJECTED --edit--> PENDING_APPROVAL
+```
+
+| Role | Can do |
+|---|---|
+| Public / not signed in | Read `PUBLISHED` stories (public columns only) |
+| `researcher` (default for new accounts) | Same as the public |
+| `editor` | Everything a researcher can, plus: see the review queue with internal notes and history, edit `PENDING_APPROVAL` / `REJECTED` stories, approve, reject, publish |
+| `admin` | Everything an editor can, plus: list users and change roles (**Users** tab) |
+
+Rules, all enforced inside PostgreSQL (functions and RLS), not only in the UI:
+
+- Reject requires a comment of at least 5 characters.
+- Publish requires the story to be `APPROVED` and its latest review action to be `approve`.
+- Published and approved stories cannot be edited. Editing a rejected story sends it back to `PENDING_APPROVAL`.
+- Browsers cannot write to `stories` or `profiles` directly. All changes go through `update_story_draft`, `review_story` and `set_user_role`. The Worker (service role) is unaffected.
+- Every edit, approval, rejection and publication is recorded in `story_reviews` (actor, action, time, previous and new status, comment). That table is append-only: UPDATE, DELETE and TRUNCATE are refused for every role. A story with review history cannot be deleted.
+- The last admin cannot be demoted or deleted.
+- `source_notes` and `verification_notes` are only visible to editors and admins through `get_review_queue`. They are never in public API responses or website delivery payloads.
+- Reviewing does not change website delivery: websites still receive each new story once, when it is created.
+
+### Creating the first admin
+
+New accounts get the `researcher` role. To create the first admin, sign up once, then run this as the database owner (for example in the SQL editor), replacing the email:
+
+```sql
+update public.profiles
+   set role = 'admin'
+ where id = (select id from auth.users where email = 'you@example.org');
+```
+
+After that, admins promote other users from the **Users** tab.
+
+### Rolling back the Stage 2 database changes
+
+Roll back the Stage 2 frontend first, then run `supabase/rollback/20261217000001_down.sql`. It **deletes all review history** (export `story_reviews` first if you need it). Story statuses are kept. Then remove `supabase/migrations/20261217000001_editorial_workflow.sql`. Run this before any Stage 1 rollback script.
