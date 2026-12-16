@@ -33,6 +33,10 @@ ALLOWED_ORIGIN=
 # OPENAI_BASE_URL=
 # RELIEFWEB_BASE_URL=
 
+# Optional: DNS-over-HTTPS JSON resolver used to check integration endpoints
+# (default https://cloudflare-dns.com/dns-query). Override only for local tests.
+# DNS_RESOLVER_URL=
+
 # LOCAL TESTING ONLY. Lets deliveries go to http://127.0.0.1 or localhost.
 # Ignored unless SUPABASE_URL itself is 127.0.0.1 or localhost. Never set in production.
 # LOCAL_TEST_MODE=true

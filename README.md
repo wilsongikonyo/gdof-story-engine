@@ -62,7 +62,7 @@ npx wrangler deploy
 
 - \`GET /api/v1/health\`: health check
 - \`GET /api/v1/stories?limit=5\`: published stories; requires partner \`x-api-key\`
-- \`POST /api/v1/manage\`: admin actions \`generate_now\`, \`create_key\`, \`create_integration\`, \`list_integrations\`, \`revoke_integration\`, \`deliver_websites\`, \`list_keys\`, \`revoke_key\` (\`add_webhook\` is deprecated and returns 410)
+- \`POST /api/v1/manage\`: admin actions \`generate_now\`, \`create_key\`, \`create_integration\`, \`list_integrations\`, \`check_integrations\`, \`revoke_integration\`, \`deliver_websites\`, \`list_keys\`, \`revoke_key\` (\`add_webhook\` is deprecated and returns 410)
 - \`POST /api/v1/generate\`: generate a draft from ReliefWeb research
 - \`POST /api/v1/deliver\`: manually retry pending delivery queue entries
 
@@ -296,7 +296,14 @@ Before deploying, set `ALLOWED_ORIGIN` on the Worker to the admin site's origin 
 - use `https` on the standard port, with no username or password in the URL;
 - use a public domain name: IP addresses, `localhost`, and `.local`, `.localhost`, `.internal`, `.home.arpa`, `.lan`, `.intranet` names are refused.
 
-The URL is checked when an integration is created **and again before every delivery**, so older stored URLs are covered. Deliveries do not follow redirects (a redirect counts as a failed attempt) and time out after 15 seconds. The legacy main-site delivery uses the same redirect and timeout rules. Workers cannot resolve DNS before connecting, so a public name that points at a private address is not detected here; Cloudflare does not route Worker requests to private networks.
+- not use wildcard-DNS services (`nip.io`, `sslip.io`, `localtest.me`, `lvh.me`, `rbndr.us` and similar);
+- resolve, over DNS-over-HTTPS, only to public addresses. Every A and AAAA record is checked; private, loopback, link-local, carrier-grade NAT, benchmarking, documentation, multicast, reserved, IPv4-mapped, NAT64, 6to4 and Teredo addresses are refused. A lookup error or timeout refuses the URL (fails closed).
+
+The URL and its DNS are checked when an integration is created **and again before every delivery**, so older stored URLs and names whose DNS changes later are covered. Deliveries do not follow redirects (a redirect counts as a failed attempt) and time out after 15 seconds. Only the destination's status code is stored for a failed delivery, never its response text, and at most 64 KB of a response is read. The legacy main-site delivery uses the same redirect, timeout and response rules.
+
+**Remaining DNS limit:** the Worker checks DNS, then `fetch` resolves the name again. A destination that changes its DNS in the instant between the two (DNS rebinding) is not detected; Workers cannot pin `fetch` to a checked address. Only admins can register endpoints.
+
+**Check URLs** (admin tab, action `check_integrations`) re-checks every active website's URL and DNS without sending anything, and shows recent failed or stopped deliveries, so endpoints affected by these rules are visible instead of failing quietly.
 
 **Errors.** Public routes return generic error messages; details go to the Worker log. Admin routes keep detailed errors.
 
@@ -304,8 +311,20 @@ The URL is checked when an integration is created **and again before every deliv
 
 **Local test mode.** `LOCAL_TEST_MODE=true` lets deliveries go to `http://127.0.0.1`/`localhost` for local tests. It is ignored unless `SUPABASE_URL` itself is local. Never set it in production.
 
-**Not covered yet:** rate limiting (needs Cloudflare bindings in `wrangler.toml`) and disabling open sign-up (an Auth setting). New accounts get the `researcher` role, which sees only what the public sees.
+**Not covered yet:** platform rate limiting (Cloudflare bindings or firewall rules) and disabling open sign-up (an Auth setting). New accounts get the `researcher` role, which sees only what the public sees.
+
+### Stage 4 review fixes
+
+- **Atomic audit:** partner key and website integration create/revoke run in PostgreSQL functions (`admin_create_api_key`, `admin_revoke_api_key`, `admin_create_integration`, `admin_revoke_integration`; service role only) that make the change and write its audit row in one transaction. If either fails, neither happens. The Worker can no longer insert audit rows directly.
+- **Revokes:** an unknown ID returns 404, an already-revoked one 409; neither writes an audit row.
+- **Signed-out sessions:** the admin check (`admin_session_status()`) requires the Supabase session to still exist, so a token stops working as soon as the admin signs out (401 "session has ended"). Demotions still apply immediately.
+- **More audit coverage:** role changes (`set_user_role`, with old and new role), story generation (`/generate`, `generate_now`) and delivery runs (`deliver_websites`, `/deliver`) are recorded. Failed admin logins are written to the Worker log only, so they cannot flood the append-only table.
+- **ADMIN_SECRET throttling:** after 10 failed attempts from one client (by `cf-connecting-ip`) or 100 from all clients within 15 minutes, the secret is refused with 429 (`retry-after: 900`) without even being compared, including the correct secret. Signed-in admins are never throttled. Counters live in `admin_secret_failures` and are deleted after a day. An attacker can therefore lock the secret path for 15 minutes; admins can still sign in.
+- **Admin check unavailable:** if Supabase cannot be reached during the admin check, the answer is 503, not 401.
+- **Service-only tables:** `anon` and `authenticated` have no privileges on `api_keys`, `website_integrations`, `website_delivery_queue`, `story_delivery_queue` and `partner_webhooks` (row-level security does not cover TRUNCATE).
+
+Rollback: `supabase/rollback/20261220000001_down.sql` (run before the Stage 4 rollback). It never deletes audit rows: if any use the newer actions, the wider action check is kept.
 
 ### Rolling back the Stage 4 database changes
 
-Roll back the Stage 4 Worker and frontend first, then run `supabase/rollback/20261219000001_down.sql`. It **deletes the admin audit log** and makes `partner_webhooks` writable again (its rows were never changed). Then remove `supabase/migrations/20261219000001_integrations_security.sql`. Run it before any Stage 3, 2 or 1 rollback script.
+Roll back the Stage 4 Worker and frontend first. Run `supabase/rollback/20261220000001_down.sql` (review fixes), then `supabase/rollback/20261219000001_down.sql`; the second refuses to run while the review fixes are still applied. It **preserves the admin audit log**: the table, with all rows, indexes and append-only triggers, moves into the private schema `audit_archive` under a timestamped name (for example `audit_archive.admin_audit_log_20261220_101500123`), which the API cannot reach. Nothing is deleted; repeated rollbacks create separate archives. It also makes `partner_webhooks` writable again (its rows were never changed). Then remove the two migration files. Run these before any Stage 3, 2 or 1 rollback script.

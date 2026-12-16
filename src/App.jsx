@@ -39,6 +39,7 @@ export default function App() {
   const [siteName, setSiteName] = useState('');
   const [endpointUrl, setEndpointUrl] = useState('');
   const [integrations, setIntegrations] = useState([]);
+  const [integrationChecks, setIntegrationChecks] = useState({});
   const [generatedKey, setGeneratedKey] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [loading, setLoading] = useState(false);
@@ -133,6 +134,25 @@ export default function App() {
       }
     } catch (error) {
       setStatusMsg(`Error: ${error.message}`);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Checks each active website's URL (rules + DNS) without sending anything,
+  // and shows recent failed or dead deliveries.
+  async function checkIntegrations() {
+    setLoading(true);
+    setStatusMsg('');
+    try {
+      const data = await adminRequest('check_integrations');
+      const byId = Object.fromEntries((data.integrations || []).map((row) => [row.id, row]));
+      setIntegrationChecks(byId);
+      const problems = (data.integrations || []).filter((row) => !row.url_ok || row.failed || row.dead).length;
+      setStatusMsg(problems ? `${problems} website(s) need attention.` : 'All active websites passed the URL check.');
+      await loadIntegrations();
+    } catch (error) {
+      setStatusMsg('Error: ' + error.message);
     } finally {
       setLoading(false);
     }
@@ -447,13 +467,25 @@ export default function App() {
                 <div className="border-t mt-5 pt-4">
                   <div className="flex justify-between items-center mb-3">
                     <h3 className="font-semibold text-sm">Registered Websites</h3>
-                    <button onClick={loadIntegrations} disabled={loading} className="text-xs underline text-emerald-800">Refresh</button>
+                    <div className="flex gap-3">
+                      <button onClick={checkIntegrations} disabled={loading} className="text-xs underline text-emerald-800">Check URLs</button>
+                      <button onClick={loadIntegrations} disabled={loading} className="text-xs underline text-emerald-800">Refresh</button>
+                    </div>
                   </div>
                   {integrations.length === 0 ? <p className="text-xs text-slate-500">No integrations loaded. Select Refresh to view registered websites.</p> : integrations.map((site) => (
                     <div key={site.id} className="border rounded-lg p-3 mb-2 text-xs">
                       <div className="flex justify-between gap-3"><strong>{site.site_name}</strong><span className={site.is_active && !site.revoked_at ? 'text-emerald-700' : 'text-red-600'}>{site.is_active && !site.revoked_at ? 'Active' : 'Revoked'}</span></div>
                       <p className="text-slate-500 break-all mt-1">{site.endpoint_url}</p>
                       <p className="text-slate-400 mt-1">Key prefix: {site.api_key_prefix}</p>
+                      {integrationChecks[site.id] && (() => {
+                        const check = integrationChecks[site.id];
+                        return (
+                          <div className={`mt-2 rounded p-2 ${check.url_ok && !check.failed && !check.dead ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>
+                            <p>{check.url_ok ? 'URL check passed.' : `URL refused: ${check.problem}`}</p>
+                            {(check.failed > 0 || check.dead > 0) && <p>{check.failed} failed, {check.dead} stopped deliveries. Last error: {check.last_error}</p>}
+                          </div>
+                        );
+                      })()}
                       {site.is_active && !site.revoked_at && <button onClick={() => handleAdminAction('revoke_integration', { integration_id: site.id })} className="text-red-600 underline mt-2">Revoke key</button>}
                     </div>
                   ))}

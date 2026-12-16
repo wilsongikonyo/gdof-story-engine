@@ -26,9 +26,14 @@ export default function PartnerKeys({ onCopy }) {
     }
   }
 
+  // Reloading the list never clears the last success or error message.
   async function load() {
-    const result = await run(() => adminRequest('list_keys'));
-    if (result) setKeys(result.keys || []);
+    try {
+      const result = await adminRequest('list_keys');
+      setKeys(result.keys || []);
+    } catch (error) {
+      setMessage('Error: ' + error.message);
+    }
   }
 
   useEffect(() => { load(); }, []);
