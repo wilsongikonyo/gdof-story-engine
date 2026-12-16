@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Check, X, Send, Pencil, RefreshCw } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import MediaManager from './MediaManager';
+import ChapterEditor from './ChapterEditor';
 
 const STATUSES = [
   { id: 'PENDING_APPROVAL', label: 'Pending' },
@@ -25,6 +27,7 @@ export default function ReviewQueue() {
   const [draft, setDraft] = useState(null);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [mediaVersion, setMediaVersion] = useState(0);
 
   const selected = stories.find((story) => story.id === selectedId) || null;
 
@@ -170,6 +173,13 @@ export default function ReviewQueue() {
                   )}
                 </div>
               </div>
+            )}
+
+            {!draft && (
+              <>
+                <MediaManager story={selected} onChange={() => { setMediaVersion((v) => v + 1); load(); }} />
+                <ChapterEditor story={selected} refreshKey={mediaVersion} onChange={load} />
+              </>
             )}
 
             <div className="border-t pt-4">

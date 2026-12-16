@@ -10,6 +10,7 @@ import { useSession, signOut } from './lib/auth';
 import SignIn from './components/SignIn';
 import ReviewQueue from './components/ReviewQueue';
 import UserRoles from './components/UserRoles';
+import StoryChapters from './components/StoryChapters';
 
 // Worker base URL. Empty means same origin (the Vite dev server proxies /api).
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
@@ -361,9 +362,7 @@ export default function App() {
                       {story.summary}
                     </p>
 
-                    <p className="text-slate-700 text-sm leading-7 whitespace-pre-line">
-                      {story.full_story}
-                    </p>
+                    <StoryChapters story={story} />
 
                     <div className="border-t mt-5 pt-4 flex justify-between text-xs text-slate-400">
                       <span>GDOF</span>

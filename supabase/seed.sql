@@ -71,3 +71,17 @@ begin
     end if;
 end;
 $$;
+
+-- Stage 3: chapters for the published seed story (no image; images are
+-- uploaded through the Worker in tests). Skipped if the table is absent.
+do $$
+begin
+    if to_regclass('public.story_chapters') is not null then
+        insert into public.story_chapters (story_id, position, heading, body)
+        values
+            ('00000000-0000-4000-8000-000000000001', 1, 'The bursary', 'Seed chapter one text.'),
+            ('00000000-0000-4000-8000-000000000001', 2, 'What comes next', 'Seed chapter two text.')
+        on conflict (story_id, position) do nothing;
+    end if;
+end;
+$$;

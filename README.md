@@ -152,10 +152,10 @@ Everything below runs on your machine. None of it touches the hosted Supabase pr
 
 **Requirements:** Docker Desktop running, and `npm install` done.
 
-1. **Start a local Supabase** (only the services this app needs, to save memory):
+1. **Start a local Supabase** (only the services this app needs, to save memory; `storage-api` is needed for story images):
 
    ```bash
-   npx supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+   npx supabase start -x realtime,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
    npx supabase status   # local URLs and local-only demo keys
    ```
 
@@ -237,3 +237,36 @@ After that, admins promote other users from the **Users** tab.
 ### Rolling back the Stage 2 database changes
 
 Roll back the Stage 2 frontend first, then run `supabase/rollback/20261217000001_down.sql`. It **deletes all review history** (export `story_reviews` first if you need it). Story statuses are kept. Then remove `supabase/migrations/20261217000001_editorial_workflow.sql`. Run this before any Stage 1 rollback script.
+
+## Story images and chapters (Stage 3)
+
+Editors add images and optional chapters to a story in the **Review** tab.
+
+**Where images live.** Files are stored in a **private** Supabase Storage bucket, `story-media` (JPEG, PNG or WebP, up to 5 MB), created by the Stage 3 migration. The bucket has **no storage policies**: browsers cannot read or write it. Only the Worker, using the service role, touches the files:
+
+| Route | Who | What it does |
+|---|---|---|
+| `POST /api/v1/media/upload` | Editor (Supabase sign-in token) | Checks the file's real type from its bytes and the 5 MB limit, stores it, registers it as `PENDING` |
+| `POST /api/v1/media/suggest` | Editor | Sends **that one image** to OpenAI and stores the result as a **suggestion** only |
+| `POST /api/v1/media/preview-url` | Editor | A signed link to the file that expires after 5 minutes |
+| `GET /api/v1/media/:id` | Anyone | The image, **only** if it is `APPROVED` and its story is `PUBLISHED`; otherwise 404 |
+
+The editor routes call database functions with the editor's own access token, so PostgreSQL decides who may act. Browsers send the token in an `authorization` header, so CORS now allows that header.
+
+**Rules (enforced in PostgreSQL):**
+
+- Images and chapters can only change while the story is `PENDING_APPROVAL` or `REJECTED`. A change to a `REJECTED` story sends it back to `PENDING_APPROVAL` and is recorded in `story_reviews`.
+- An image is approved only after an editor has saved a caption **and** alt text. AI suggestions are stored separately and never approve anything. Changing an approved image's text sends it back to `PENDING`.
+- Rejecting an image requires a comment of at least 5 characters.
+- A story cannot be approved or published while any of its chapter images is not approved.
+- Every image action (upload, text edit, AI suggestion, approve, reject) is recorded in the append-only `media_reviews` table.
+- Chapters are optional. If a story has chapters, the public page shows them (with approved images, captions and alt text) instead of `full_story`. `full_story` is unchanged.
+- Partner websites and the partner API do **not** receive images or chapters yet. Website payloads are unchanged.
+
+**What goes to OpenAI:** an image is sent only when an editor clicks **Suggest caption** for it. Nothing is sent automatically.
+
+**Production setup (later, with approval):** the migration creates the private `story-media` bucket in that project's Storage. No storage policies are added.
+
+### Rolling back the Stage 3 database changes
+
+Roll back the Stage 3 frontend and Worker first. Delete every file in the `story-media` bucket through the Storage API or dashboard, then run `supabase/rollback/20261218000001_down.sql`. It stops without changing anything if files remain. It **deletes image records, captions, chapters and image history**, restores the Stage 2 `review_story()`, and removes the empty bucket. Then remove `supabase/migrations/20261218000001_media_and_chapters.sql`. Run it before any Stage 2 or Stage 1 rollback script.

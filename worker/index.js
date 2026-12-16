@@ -49,7 +49,7 @@ function corsHeaders(request, env) {
   return {
     "access-control-allow-origin": allowOrigin,
     "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type, x-admin-secret, x-api-key",
+    "access-control-allow-headers": "content-type, x-admin-secret, x-api-key, authorization",
     "access-control-max-age": "86400",
     vary: "Origin",
   };
@@ -609,6 +609,266 @@ async function handleDeliver(request, env) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Story media (Stage 3)
+// Files live in a PRIVATE Supabase Storage bucket with no storage policies;
+// only this Worker (service role) reads or writes them. Every editor action is
+// authorised by PostgreSQL: the Worker calls database functions with the
+// editor's own Supabase access token, so role checks happen in the database.
+// ---------------------------------------------------------------------------
+
+const MEDIA_BUCKET = "story-media";
+const MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+const MEDIA_EXTENSIONS = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const MEDIA_CAPTION_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    caption: { type: "string" },
+    alt_text: { type: "string" },
+  },
+  required: ["caption", "alt_text"],
+};
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Detect the real image type from the file's first bytes.
+function sniffImageType(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length >= 8 && png.every((value, index) => bytes[index] === value)) return "image/png";
+  if (bytes.length >= 12
+    && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF"
+    && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP") return "image/webp";
+  return null;
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function bearerToken(request) {
+  const match = (request.headers.get("authorization") || "").match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+function supabaseBase(env) {
+  requiredEnv(env, ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]);
+  return env.SUPABASE_URL.replace(/\/$/, "");
+}
+
+// Call a database function AS THE SIGNED-IN USER. PostgreSQL checks the role.
+async function userRpc(env, token, fn, body = {}) {
+  const response = await fetch(supabaseBase(env) + "/rest/v1/rpc/" + fn, {
+    method: "POST",
+    headers: {
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!response.ok) {
+    const status = response.status === 401 ? 401 : response.status === 403 ? 403 : response.status === 404 ? 404 : 400;
+    throw new HttpError(status, (data && (data.message || data.error)) || "Request was refused.");
+  }
+  return data;
+}
+
+async function storageRequest(env, path, options = {}) {
+  const response = await fetch(supabaseBase(env) + "/storage/v1/" + path, {
+    ...options,
+    headers: {
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      authorization: "Bearer " + env.SUPABASE_SERVICE_ROLE_KEY,
+      ...(options.headers || {}),
+    },
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    throw new HttpError(502, "Storage error (" + response.status + "): " + text.slice(0, 300));
+  }
+  return response;
+}
+
+function objectPath(storagePath) {
+  return MEDIA_BUCKET + "/" + storagePath.split("/").map(encodeURIComponent).join("/");
+}
+
+async function requireEditor(env, token) {
+  if (!token) throw new HttpError(401, "Sign in as an editor first.");
+  const isEditor = await userRpc(env, token, "is_story_editor");
+  if (isEditor !== true) throw new HttpError(403, "Only editors and admins can manage story images.");
+}
+
+async function uploadStoryMedia(request, env) {
+  const token = bearerToken(request);
+  await requireEditor(env, token);
+
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > MEDIA_MAX_BYTES + 64 * 1024) throw new HttpError(413, "Images must be 5 MB or smaller.");
+
+  let form;
+  try { form = await request.formData(); } catch { throw new HttpError(400, "Send the image as multipart/form-data."); }
+  const storyId = String(form.get("story_id") || "");
+  const file = form.get("file");
+  if (!UUID_RE.test(storyId)) throw new HttpError(400, "A valid story_id is required.");
+  if (!file || typeof file.arrayBuffer !== "function") throw new HttpError(400, "An image file is required.");
+  if (file.size > MEDIA_MAX_BYTES) throw new HttpError(413, "Images must be 5 MB or smaller.");
+
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length === 0) throw new HttpError(400, "The image file is empty.");
+  if (bytes.length > MEDIA_MAX_BYTES) throw new HttpError(413, "Images must be 5 MB or smaller.");
+  const sniffed = sniffImageType(bytes);
+  if (!sniffed) throw new HttpError(415, "Only JPEG, PNG and WebP images are accepted.");
+  if (file.type && file.type !== sniffed) throw new HttpError(415, "The file's contents do not match its type (" + file.type + ").");
+
+  const storagePath = storyId + "/" + crypto.randomUUID() + "." + MEDIA_EXTENSIONS[sniffed];
+  await storageRequest(env, "object/" + objectPath(storagePath), {
+    method: "POST",
+    headers: { "content-type": sniffed, "x-upsert": "false" },
+    body: bytes,
+  });
+
+  try {
+    const mediaId = await userRpc(env, token, "register_story_media", {
+      p_story_id: storyId,
+      p_storage_path: storagePath,
+      p_mime_type: sniffed,
+      p_size_bytes: bytes.length,
+    });
+    return json({ message: "Image uploaded. It needs a caption, alt text and approval.", media_id: mediaId }, 201);
+  } catch (error) {
+    // The database refused (e.g. story not editable): remove the orphan file.
+    await storageRequest(env, "object/" + MEDIA_BUCKET, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prefixes: [storagePath] }),
+    }).catch(() => {});
+    throw error;
+  }
+}
+
+async function editorMediaFile(env, token, mediaId) {
+  if (!UUID_RE.test(String(mediaId || ""))) throw new HttpError(400, "A valid media_id is required.");
+  await requireEditor(env, token);
+  const rows = await userRpc(env, token, "get_media_file", { p_media_id: mediaId });
+  const file = Array.isArray(rows) ? rows[0] : null;
+  if (!file) throw new HttpError(404, "Image not found.");
+  return file;
+}
+
+async function suggestMediaCaption(request, env) {
+  requiredEnv(env, ["OPENAI_API_KEY"]);
+  const token = bearerToken(request);
+  const body = await readJson(request) || {};
+  const file = await editorMediaFile(env, token, body.media_id);
+  if (!["PENDING_APPROVAL", "REJECTED"].includes(file.story_status)) {
+    // Checked before anything is sent to OpenAI.
+    throw new HttpError(409, "Images can only change while the story is PENDING_APPROVAL or REJECTED.");
+  }
+
+  const download = await storageRequest(env, "object/" + objectPath(file.storage_path));
+  const bytes = new Uint8Array(await download.arrayBuffer());
+
+  const openAiBaseUrl = (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
+  const response = await fetch(openAiBaseUrl + "/responses", {
+    method: "POST",
+    headers: { authorization: "Bearer " + env.OPENAI_API_KEY, "content-type": "application/json" },
+    body: JSON.stringify({
+      model: env.OPENAI_MODEL || "gpt-6.2-sol",
+      store: false,
+      instructions: [
+        "You write image captions and alt text for Global Development and Opportunity Foundation (GDOF) nonprofit stories.",
+        "Describe only what is visible. Do not identify, name or guess the identity, age, health, ethnicity or circumstances of any person.",
+        "Do not invent places, dates, programmes or outcomes. Use dignified, people-first language.",
+        "caption: one short sentence suitable under the image. alt_text: a concise, factual description for screen readers (under 200 characters).",
+        "This is a suggestion that an editor will review.",
+      ].join("\n"),
+      input: [{
+        role: "user",
+        content: [
+          { type: "input_text", text: "Suggest a caption and alt text for this story image." },
+          { type: "input_image", image_url: "data:" + file.mime_type + ";base64," + bytesToBase64(bytes) },
+        ],
+      }],
+      max_output_tokens: 400,
+      text: { format: { type: "json_schema", name: "gdof_image_caption", strict: true, schema: MEDIA_CAPTION_SCHEMA } },
+    }),
+  });
+  const responseData = await response.json();
+  if (!response.ok) {
+    throw new HttpError(502, "OpenAI error (" + response.status + "): " + (responseData.error?.message || "Caption suggestion failed"));
+  }
+  const suggestion = JSON.parse(extractOutputText(responseData));
+
+  await userRpc(env, token, "save_media_ai_suggestion", {
+    p_media_id: body.media_id,
+    p_caption: String(suggestion.caption || ""),
+    p_alt_text: String(suggestion.alt_text || ""),
+  });
+  return json({ message: "Suggestion saved. An editor must accept or edit it before approval.", suggestion });
+}
+
+async function mediaPreviewUrl(request, env) {
+  const token = bearerToken(request);
+  const body = await readJson(request) || {};
+  const file = await editorMediaFile(env, token, body.media_id);
+  const expiresIn = 300;
+  const signed = await storageRequest(env, "object/sign/" + objectPath(file.storage_path), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ expiresIn }),
+  });
+  const data = await signed.json();
+  const signedPath = data.signedURL || data.signedUrl;
+  if (!signedPath) throw new HttpError(502, "Storage did not return a signed URL.");
+  return json({ url: supabaseBase(env) + "/storage/v1" + signedPath, expires_in: expiresIn });
+}
+
+// Public: only APPROVED images of PUBLISHED stories. Everything else is 404.
+async function servePublicMedia(mediaId, env) {
+  if (!UUID_RE.test(mediaId)) return json({ error: "Not found" }, 404);
+  const rows = await supabaseRequest(env, "rpc/get_public_media", {
+    method: "POST",
+    body: JSON.stringify({ p_media_id: mediaId }),
+  });
+  const file = Array.isArray(rows) ? rows[0] : null;
+  if (!file) return json({ error: "Not found" }, 404);
+  const download = await storageRequest(env, "object/" + objectPath(file.storage_path));
+  return new Response(download.body, {
+    status: 200,
+    headers: {
+      "content-type": file.mime_type,
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function handleMedia(handler, request, env) {
+  try {
+    return await handler(request, env);
+  } catch (error) {
+    return json({ error: error.message }, error instanceof HttpError ? error.status : 502);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -626,6 +886,14 @@ export default {
         response = await handleGenerate(request, env);
       } else if (url.pathname === "/api/v1/deliver" && request.method === "POST") {
         response = await handleDeliver(request, env);
+      } else if (url.pathname === "/api/v1/media/upload" && request.method === "POST") {
+        response = await handleMedia(uploadStoryMedia, request, env);
+      } else if (url.pathname === "/api/v1/media/suggest" && request.method === "POST") {
+        response = await handleMedia(suggestMediaCaption, request, env);
+      } else if (url.pathname === "/api/v1/media/preview-url" && request.method === "POST") {
+        response = await handleMedia(mediaPreviewUrl, request, env);
+      } else if (url.pathname.startsWith("/api/v1/media/") && request.method === "GET") {
+        response = await handleMedia(() => servePublicMedia(url.pathname.slice("/api/v1/media/".length), env), request, env);
       } else {
         response = json({ error: "Not found" }, 404);
       }
