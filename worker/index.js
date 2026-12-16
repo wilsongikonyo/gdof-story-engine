@@ -125,7 +125,8 @@ async function authenticateAdmin(request, env) {
 
 async function getResearch(env, queryText) {
   requiredEnv(env, ["RELIEFWEB_APPNAME"]);
-  const url = "https://api.reliefweb.int/v2/reports?appname=" + encodeURIComponent(env.RELIEFWEB_APPNAME);
+  const baseUrl = (env.RELIEFWEB_BASE_URL || "https://api.reliefweb.int").replace(/\/$/, "");
+  const url = baseUrl + "/v2/reports?appname=" + encodeURIComponent(env.RELIEFWEB_APPNAME);
   const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -236,7 +237,8 @@ async function generateStory(env, input = {}) {
     modelInput = "Create one evidence-grounded GDOF story draft from these ReliefWeb records:\n\n" + researchText;
   }
 
-  const response = await fetch("https://api.openai.com/v1/responses", {
+  const openAiBaseUrl = (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
+  const response = await fetch(openAiBaseUrl + "/responses", {
     method: "POST",
     headers: {
       authorization: "Bearer " + env.OPENAI_API_KEY,
@@ -373,22 +375,38 @@ async function revokeWebsiteIntegration(env, id) {
   return { id, revoked: true };
 }
 
+const MAX_DELIVERY_ATTEMPTS = 8;
+
+// Wait before the next retry: 5 min, 10 min, 20 min ... capped at 6 hours.
+function retryDelayMs(attempt) {
+  const step = Math.max(Number(attempt) || 1, 1) - 1;
+  return Math.min(5 * 60 * 1000 * 2 ** step, 6 * 60 * 60 * 1000);
+}
+
 async function deliverWebsiteStories(env, limit = 10) {
-  const pending = await supabaseRequest(env,
-    "website_delivery_queue?select=id,story_id,integration_id,payload,attempt_count&delivery_status=in.(PENDING,FAILED)&order=created_at.asc&limit=" + Math.min(Math.max(limit, 1), 25)
-  );
+  // The database claims due rows for active integrations only, marks them
+  // SENDING and increments attempt_count (see claim_website_deliveries).
+  const claimed = await supabaseRequest(env, "rpc/claim_website_deliveries", {
+    method: "POST",
+    body: JSON.stringify({
+      p_limit: Math.min(Math.max(Number(limit) || 10, 1), 25),
+      p_max_attempts: MAX_DELIVERY_ATTEMPTS,
+    }),
+  });
   const results = [];
-  for (const item of pending || []) {
+  for (const item of claimed || []) {
     const integrations = await supabaseRequest(env,
       "website_integrations?select=id,site_name,endpoint_url,api_key_encrypted&id=eq." + item.integration_id + "&is_active=eq.true&revoked_at=is.null&limit=1"
     );
     const integration = integrations?.[0];
-    if (!integration) continue;
-    await supabaseRequest(env, "website_delivery_queue?id=eq." + item.id, {
-      method: "PATCH",
-      headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ delivery_status: "SENDING", attempt_count: (item.attempt_count || 0) + 1, last_error: null }),
-    });
+    if (!integration) {
+      await supabaseRequest(env, "website_delivery_queue?id=eq." + item.id, {
+        method: "PATCH",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ delivery_status: "FAILED", locked_at: null, last_error: "Integration inactive." }),
+      });
+      continue;
+    }
     try {
       const apiKey = await decryptApiKey(env, integration.api_key_encrypted);
       const response = await fetch(integration.endpoint_url, {
@@ -412,17 +430,25 @@ async function deliverWebsiteStories(env, limit = 10) {
           delivery_status: "DELIVERED",
           destination_story_id: result.story_id || result.id || null,
           delivered_at: new Date().toISOString(),
+          locked_at: null,
           last_error: null,
         }),
       });
       results.push({ delivery_id: item.id, website: integration.site_name, status: "DELIVERED" });
     } catch (error) {
+      const attempts = Number(item.attempt_count) || 1;
+      const status = attempts >= MAX_DELIVERY_ATTEMPTS ? "DEAD" : "FAILED";
       await supabaseRequest(env, "website_delivery_queue?id=eq." + item.id, {
         method: "PATCH",
         headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ delivery_status: "FAILED", last_error: error.message.slice(0, 1000) }),
+        body: JSON.stringify({
+          delivery_status: status,
+          locked_at: null,
+          next_attempt_at: new Date(Date.now() + retryDelayMs(attempts)).toISOString(),
+          last_error: error.message.slice(0, 1000),
+        }),
       });
-      results.push({ delivery_id: item.id, website: integration.site_name, status: "FAILED", error: error.message });
+      results.push({ delivery_id: item.id, website: integration.site_name, status, error: error.message });
     }
   }
   return { processed: results.length, results };

@@ -97,7 +97,19 @@ curl https://YOUR-WORKER-DOMAIN/api/v1/stories?limit=5 \\
 3. In the Story Engine Admin tab, register each destination website with its name and HTTPS story-ingestion endpoint.
 4. Copy the API key shown once and configure it as a server-side secret on that destination website. Never put it in browser JavaScript or a public frontend variable.
 5. The destination endpoint must accept `POST` JSON with `x-api-key`, `x-gdof-event: story.created`, and `idempotency-key` headers. It should authenticate the key, save the story as pending editorial review, and return a 2xx response such as `{"story_id":"...","status":"PENDING_APPROVAL"}`.
-6. The queue delivers independently to each active website every five minutes. Delivery records are tracked separately; failed deliveries are retried. Revoking an integration disables future delivery.
+6. The queue delivers independently to each active website every five minutes. Delivery records are tracked separately. Revoking an integration disables future delivery.
+
+### Delivery statuses and retries
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Waiting for its first attempt |
+| `SENDING` | Claimed by a Worker run. If a run dies, the row is reclaimed after 15 minutes. |
+| `DELIVERED` | The destination returned 2xx |
+| `FAILED` | Will be retried at `next_attempt_at`: 5 min, then 10, 20, ... up to 6 hours apart |
+| `DEAD` | Failed 8 times; no more retries. Reset it to `PENDING` with `attempt_count = 0` to try again. |
+
+The Worker claims rows through the `claim_website_deliveries()` database function, which only returns rows for active, non-revoked integrations and locks them so two runs never send the same row.
 
 Example event body:
 
@@ -115,7 +127,7 @@ Example event body:
 }
 ```
 
-The actual `story` object contains the complete Story Engine story record. A successful delivery means the destination accepted it for review; it does not mean the destination published it.
+The actual `story` object contains the Story Engine story record, except the internal `source_notes` and `verification_notes` fields, which are never sent to websites. A successful delivery means the destination accepted it for review; it does not mean the destination published it.
 
 The existing `GET /api/v1/stories` endpoint and its read-only partner keys remain separate from website delivery credentials.
 
@@ -127,26 +139,57 @@ After deployment, set the Worker base URL in the frontend project's local \`.env
 VITE_API_BASE_URL=https://YOUR-WORKER-SUBDOMAIN.workers.dev
 \`\`\`
 
-In \`src/App.jsx\`, define:
-
-\`\`\`js
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-\`\`\`
-
-Change the admin fetch URL from:
-
-\`\`\`js
-fetch('/api/v1/manage', {
-\`\`\`
-
-to:
-
-\`\`\`js
-fetch(\`\${API_BASE_URL}/api/v1/manage\`, {
-\`\`\`
-
-The API example shown in the admin interface should also use \`\${API_BASE_URL}/api/v1/stories?limit=5\` instead of \`window.location.origin\`.
+\`src/App.jsx\` reads this value as \`API_BASE_URL\` and uses it for the admin calls and the API example. When it is empty, requests go to the same origin, and the Vite dev server forwards \`/api\` to the local Worker.
 
 Restart the Vite development server after changing \`.env.local\`. Never put \`OPENAI_API_KEY\`, \`SUPABASE_SERVICE_ROLE_KEY\`, or \`ADMIN_SECRET\` in a \`VITE_*\` variable.
 
 The main GDOF website still needs its own authenticated story-ingestion endpoint before delivery can be enabled. Configure \`MAIN_SITE_INGEST_URL\` and \`MAIN_SITE_INGEST_SECRET\` only after that endpoint is implemented and tested.
+
+
+## Local development & testing (no production access)
+
+Everything below runs on your machine. None of it touches the hosted Supabase project or Cloudflare.
+
+**Requirements:** Docker Desktop running, and `npm install` done.
+
+1. **Start a local Supabase** (only the services this app needs, to save memory):
+
+   ```bash
+   npx supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+   npx supabase status   # local URLs and local-only demo keys
+   ```
+
+   `supabase start` and `supabase db reset` apply `supabase/migrations/` and `supabase/seed.sql` to the **local** database only.
+   Never add `--remote`, and never run `supabase db push` or `supabase link` as part of local testing.
+   If the repo is linked to a hosted project, `supabase/.temp/rest-version` pins that project's PostgREST version. If the image download fails, move that file aside while starting and put it back afterwards.
+
+2. **Run the Worker locally** with a separate config and vars file that point at the local Supabase, so the production `.dev.vars` is never loaded. For example, keep `wrangler.local.toml` (with `main = "worker/index.js"` and no `[triggers]`) and its own `.dev.vars` in a folder outside the repo, then:
+
+   ```bash
+   npx wrangler dev --config /path/outside/repo/wrangler.local.toml
+   ```
+
+   `OPENAI_BASE_URL` and `RELIEFWEB_BASE_URL` can point at local mock servers. See `.dev.vars.example` for every variable name.
+
+3. **Run the frontend** against the local services. Variables set in the shell override `.env.local`:
+
+   ```bash
+   VITE_SUPABASE_URL=http://127.0.0.1:54321 VITE_SUPABASE_ANON_KEY=<local anon key> npm run dev
+   ```
+
+   The Vite dev server forwards `/api` to the local Worker at `http://127.0.0.1:8787`. In production, set `VITE_API_BASE_URL` to the Worker URL (see `.env.example`).
+
+4. **Stop:** `npx supabase stop` (keeps local data) or `npx supabase stop --no-backup` (deletes local data).
+
+### Public data access
+
+Anonymous and signed-in users can read only `PUBLISHED` stories, and only these columns: `id, category_slug, title, summary, full_story, media, external_reference_url, status, created_at, updated_at`. Queries must list columns explicitly (`select('*')` is rejected). Users with `role = 'admin'` in `profiles` can also read drafts. `source_notes`, `verification_notes`, `generation_mode` and `created_by` are only readable by the Worker (service role).
+
+### Rolling back the Stage 1 database changes
+
+Scripts in `supabase/rollback/` undo the Stage 1 migrations. They never run automatically. Deploy the previous Worker code first, then run, in this order:
+
+1. `supabase/rollback/20261216000002_down.sql`
+2. `supabase/rollback/20261216000001_down.sql` (**deletes all `source_notes` / `verification_notes` data**, so take a backup first)
+
+Then remove the two `20261216*` migration files.

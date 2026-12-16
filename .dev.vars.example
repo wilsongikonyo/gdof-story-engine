@@ -1,0 +1,29 @@
+# Cloudflare Worker variables (names only). Copy to .dev.vars for `wrangler dev`.
+# Never commit real values. In production these are Worker secrets.
+
+# Supabase project URL and service-role key (server-side only, never in the browser)
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+
+# OpenAI key used for story generation
+OPENAI_API_KEY=
+
+# Shared secret for /api/v1/manage, /api/v1/generate and /api/v1/deliver (x-admin-secret)
+ADMIN_SECRET=
+
+# ReliefWeb application name used for research
+RELIEFWEB_APPNAME=
+
+# Encrypts stored website integration API keys (e.g. `openssl rand -hex 32`)
+API_KEY_ENCRYPTION_SECRET=
+
+# Optional: legacy main-site delivery (POST /api/v1/deliver)
+MAIN_SITE_INGEST_URL=
+MAIN_SITE_INGEST_SECRET=
+
+# Optional: comma-separated allowed origins (default *)
+CORS_ORIGIN=
+
+# Optional, for local testing only: override upstream API base URLs
+# OPENAI_BASE_URL=
+# RELIEFWEB_BASE_URL=

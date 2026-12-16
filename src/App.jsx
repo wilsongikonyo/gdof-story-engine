@@ -7,6 +7,12 @@ import {
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 
+// Worker base URL. Empty means same origin (the Vite dev server proxies /api).
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+// Only these columns are readable by the public (see the Stage 1 migration).
+const PUBLIC_STORY_COLUMNS = 'id,category_slug,title,summary,full_story,media,external_reference_url,status,created_at,updated_at';
+
 const PILLARS = [
   { id: 0, name: 'All Pillars', icon: Globe },
   { id: 1, name: 'Food Security & Family Support', icon: Heart },
@@ -51,7 +57,7 @@ export default function App() {
     try {
       let query = supabase
         .from('stories')
-        .select('*')
+        .select(PUBLIC_STORY_COLUMNS)
         .eq('status', 'PUBLISHED')
         .order('created_at', { ascending: false })
         .limit(30);
@@ -86,7 +92,7 @@ export default function App() {
     setStatusMsg('');
 
     try {
-      const response = await fetch('/api/v1/manage', {
+      const response = await fetch(`${API_BASE_URL}/api/v1/manage`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -144,14 +150,14 @@ export default function App() {
   async function loadIntegrations() {
     if (!adminSecret.trim()) { setStatusMsg('Enter your admin secret first.'); return; }
     try {
-      const response = await fetch('/api/v1/manage', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-secret': adminSecret }, body: JSON.stringify({ action: 'list_integrations' }) });
+      const response = await fetch(`${API_BASE_URL}/api/v1/manage`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-secret': adminSecret }, body: JSON.stringify({ action: 'list_integrations' }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Could not load integrations');
       setIntegrations(data.integrations || []);
     } catch (error) { setStatusMsg('Error: ' + error.message); }
   }
 
-  const apiSample = `curl -H "x-api-key: YOUR_API_KEY" "${window.location.origin}/api/v1/stories?limit=5"`;
+  const apiSample = `curl -H "x-api-key: YOUR_API_KEY" "${API_BASE_URL || window.location.origin}/api/v1/stories?limit=5"`;
 
   async function copyText(value) {
     try {
