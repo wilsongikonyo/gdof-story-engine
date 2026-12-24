@@ -1,0 +1,206 @@
+import { useEffect, useRef, useState } from 'react';
+import { Check, Eye, Film, Image as ImageIcon, RefreshCcw, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import { errorText, formatSize } from '../lib/format';
+import {
+  MEDIA_ACCEPT, checkMediaFile, mediaPreviewUrl, removeStoryMedia, suggestImageText, uploadStoryMedia,
+} from '../lib/media';
+import { Button, Message, StatusBadge, inputClass } from './ui';
+
+const EDITABLE = ['DRAFT', 'PENDING_APPROVAL', 'REJECTED'];
+
+// Photos and videos for one story. The database enforces every rule (editor
+// role, editable story, caption + description before approval, comment to
+// reject); the Worker checks file types and sizes from the file contents.
+export default function MediaManager({ story, onChange }) {
+  const [items, setItems] = useState([]);
+  const [texts, setTexts] = useState({});
+  const [previews, setPreviews] = useState({});
+  const [comments, setComments] = useState({});
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState('');
+  const [progress, setProgress] = useState('');
+  const replaceInput = useRef(null);
+  const [replacing, setReplacing] = useState(null);
+  const editable = EDITABLE.includes(story.status);
+
+  async function load() {
+    const { data, error } = await supabase.rpc('get_story_media', { p_story_id: story.id });
+    if (error) { setMessage('Error: ' + errorText(error)); return; }
+    setItems(data || []);
+    setTexts(Object.fromEntries((data || []).map((m) => [m.id, { caption: m.caption || '', alt_text: m.alt_text || '' }])));
+  }
+
+  useEffect(() => {
+    setPreviews({});
+    load();
+    // load depends only on story.id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story.id]);
+
+  async function run(key, task, success) {
+    setBusy(key);
+    setMessage('');
+    try {
+      await task();
+      setMessage(success);
+      await load();
+      onChange?.();
+    } catch (error) {
+      setMessage('Error: ' + errorText(error));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function uploadFiles(fileList) {
+    const files = [...fileList];
+    const problems = files.map(checkMediaFile).filter(Boolean);
+    if (problems.length) { setMessage('Error: ' + problems.join(' ')); return; }
+    setBusy('upload');
+    setMessage('');
+    const failed = [];
+    for (const [index, file] of files.entries()) {
+      setProgress(`Uploading ${index + 1} of ${files.length}: ${file.name}`);
+      try { await uploadStoryMedia(story.id, file); } catch (error) { failed.push(`${file.name}: ${errorText(error)}`); }
+    }
+    setProgress('');
+    setBusy('');
+    setMessage(failed.length ? 'Error: ' + failed.join(' ') : `${files.length} file(s) uploaded. Add a caption and description, then approve each one.`);
+    await load();
+    onChange?.();
+  }
+
+  async function replaceWith(file) {
+    const problem = checkMediaFile(file);
+    if (problem) { setMessage('Error: ' + problem); return; }
+    const id = replacing;
+    setReplacing(null);
+    await run('replace-' + id, () => uploadStoryMedia(story.id, file, id), 'Replaced. The new file keeps the old caption and needs approval again.');
+  }
+
+  async function showPreview(id) {
+    try {
+      const data = await mediaPreviewUrl(id);
+      setPreviews((p) => ({ ...p, [id]: data }));
+    } catch (error) {
+      setMessage('Error: ' + errorText(error));
+    }
+  }
+
+  return (
+    <section className="border-t border-slate-200 pt-5 space-y-3" aria-labelledby={`media-${story.id}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 id={`media-${story.id}`} className="font-semibold text-sm">Photos and videos</h4>
+        {editable && (
+          <label className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold border border-slate-300 bg-white cursor-pointer hover:border-emerald-700 focus-within:ring-2 focus-within:ring-emerald-600 ${busy ? 'opacity-50 pointer-events-none' : ''}`}>
+            <Upload size={15} aria-hidden="true" /> Upload files
+            <input type="file" multiple accept={MEDIA_ACCEPT} className="sr-only" disabled={Boolean(busy)}
+              onChange={(e) => { const files = e.target.files; if (files?.length) uploadFiles(files); e.target.value = ''; }} />
+          </label>
+        )}
+      </div>
+      <p className="text-xs text-slate-500">
+        {editable ? 'JPEG, PNG or WebP images up to 5 MB, MP4 or WebM videos up to 25 MB. Files are private until the story is published and the file is approved.'
+          : 'Media can only change while the story is a draft, pending or rejected.'}
+      </p>
+      {progress && <p className="text-xs text-slate-600" role="status">{progress}</p>}
+      <Message text={message} />
+
+      <input ref={replaceInput} type="file" accept={MEDIA_ACCEPT} className="sr-only" tabIndex={-1} aria-hidden="true"
+        onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) replaceWith(file); }} />
+
+      {items.length === 0 && <p className="text-xs text-slate-500">No media yet.</p>}
+
+      <div className="grid md:grid-cols-2 gap-3">
+        {items.map((item) => {
+          const text = texts[item.id] || { caption: '', alt_text: '' };
+          const setText = (patch) => setTexts((t) => ({ ...t, [item.id]: { ...text, ...patch } }));
+          const isVideo = item.mime_type.startsWith('video/');
+          const preview = previews[item.id];
+          return (
+            <div key={item.id} className="border border-slate-200 rounded-xl p-3 space-y-2 text-xs bg-white">
+              <div className="flex justify-between items-start gap-2">
+                <span className="font-semibold inline-flex items-center gap-1 break-all">
+                  {isVideo ? <Film size={14} aria-hidden="true" /> : <ImageIcon size={14} aria-hidden="true" />}
+                  {item.original_filename || item.mime_type} · {formatSize(item.size_bytes)}
+                </span>
+                <StatusBadge status={item.status} />
+              </div>
+              {item.used_in_chapters > 0 && <p className="text-slate-500">Used in {item.used_in_chapters} chapter(s)</p>}
+
+              {preview ? (
+                isVideo
+                  ? <video src={preview.url} controls preload="metadata" className="w-full max-h-56 rounded bg-black" aria-label="Preview of uploaded video" />
+                  : <img src={preview.url} alt={item.alt_text || 'Preview of uploaded image'} className="max-h-56 rounded mx-auto" />
+              ) : (
+                <button type="button" onClick={() => showPreview(item.id)} className="text-emerald-800 hover:underline inline-flex items-center gap-1"><Eye size={13} aria-hidden="true" /> Preview</button>
+              )}
+
+              {item.ai_caption_suggestion && (
+                <div className="bg-amber-50 border border-amber-200 rounded p-2 space-y-1">
+                  <p className="font-semibold">AI suggestion (not used until an editor accepts it)</p>
+                  <p>Caption: {item.ai_caption_suggestion}</p>
+                  <p>Alt text: {item.ai_alt_text_suggestion}</p>
+                  {editable && (
+                    <button type="button" className="text-emerald-800 hover:underline" onClick={() => setText({ caption: item.ai_caption_suggestion, alt_text: item.ai_alt_text_suggestion })}>
+                      Copy into the fields below to review
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <label className="block">
+                <span className="font-semibold">Caption</span>
+                <input value={text.caption} disabled={!editable} maxLength={1000} onChange={(e) => setText({ caption: e.target.value })} className={inputClass} />
+              </label>
+              <label className="block">
+                <span className="font-semibold">{isVideo ? 'Description (for people who cannot see the video)' : 'Alt text (for screen readers)'}</span>
+                <input value={text.alt_text} disabled={!editable} maxLength={1000} onChange={(e) => setText({ alt_text: e.target.value })} className={inputClass} />
+              </label>
+
+              {editable && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button variant="outline" className="!px-3 !py-1 text-xs" busy={busy === 'text-' + item.id}
+                    onClick={() => run('text-' + item.id, async () => { const { error } = await supabase.rpc('update_media_text', { p_media_id: item.id, p_caption: text.caption, p_alt_text: text.alt_text }); if (error) throw error; }, 'Caption and description saved.')}>
+                    Save text
+                  </Button>
+                  {!isVideo && (
+                    <Button variant="outline" className="!px-3 !py-1 text-xs" busy={busy === 'ai-' + item.id}
+                      onClick={() => run('ai-' + item.id, () => suggestImageText(item.id), 'AI suggestion ready. Review it before using it.')}>
+                      <Sparkles size={13} aria-hidden="true" /> Suggest caption
+                    </Button>
+                  )}
+                  {item.status === 'PENDING' && (
+                    <Button className="!px-3 !py-1 text-xs" busy={busy === 'approve-' + item.id}
+                      onClick={() => run('approve-' + item.id, async () => { const { error } = await supabase.rpc('review_media', { p_media_id: item.id, p_action: 'approve' }); if (error) throw error; }, 'Approved.')}>
+                      <Check size={13} aria-hidden="true" /> Approve
+                    </Button>
+                  )}
+                  <Button variant="outline" className="!px-3 !py-1 text-xs" busy={busy === 'replace-' + item.id}
+                    onClick={() => { setReplacing(item.id); replaceInput.current?.click(); }}>
+                    <RefreshCcw size={13} aria-hidden="true" /> Replace
+                  </Button>
+                  <Button variant="outline" className="!px-3 !py-1 text-xs text-red-700" busy={busy === 'remove-' + item.id}
+                    onClick={() => { if (window.confirm('Remove this file? It will be taken out of any chapter.')) run('remove-' + item.id, () => removeStoryMedia(item.id), 'Removed.'); }}>
+                    <Trash2 size={13} aria-hidden="true" /> Remove
+                  </Button>
+                  {['PENDING', 'APPROVED'].includes(item.status) && (
+                    <span className="flex gap-1 w-full">
+                      <input value={comments[item.id] || ''} onChange={(e) => setComments((c) => ({ ...c, [item.id]: e.target.value }))}
+                        placeholder="Reason (required to reject)" className={`${inputClass} !py-1`} aria-label="Rejection reason" />
+                      <Button variant="danger" className="!px-3 !py-1 text-xs" disabled={(comments[item.id] || '').trim().length < 5} busy={busy === 'reject-' + item.id}
+                        onClick={() => run('reject-' + item.id, async () => { const { error } = await supabase.rpc('review_media', { p_media_id: item.id, p_action: 'reject', p_comment: comments[item.id] }); if (error) throw error; }, 'Rejected.')}>
+                        <X size={13} aria-hidden="true" /> Reject
+                      </Button>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

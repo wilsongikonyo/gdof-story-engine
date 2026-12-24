@@ -1,0 +1,47 @@
+# Cloudflare Worker variables (names only). Copy to .dev.vars for `wrangler dev`.
+# Never commit real values. In production these are Worker secrets.
+
+# Supabase project URL and service-role key (server-side only, never in the browser)
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+
+# OpenAI key used for story generation
+OPENAI_API_KEY=
+
+# Optional shared secret for scripts calling admin routes (x-admin-secret).
+# Signed-in admins use their Supabase session instead.
+ADMIN_SECRET=
+
+# ReliefWeb application name used for research
+RELIEFWEB_APPNAME=
+
+# Encrypts stored website integration API keys (e.g. `openssl rand -hex 32`)
+API_KEY_ENCRYPTION_SECRET=
+
+# Public URL of this Worker (e.g. https://api.example.org). Media paths in
+# delivered stories become absolute URLs on this base. Recommended.
+PUBLIC_API_BASE_URL=
+
+# Optional: legacy main-site delivery (POST /api/v1/deliver)
+MAIN_SITE_INGEST_URL=
+MAIN_SITE_INGEST_SECRET=
+
+# Optional: comma-separated origins allowed to call the PUBLIC routes from a
+# browser (health, partner stories, public images). Default *.
+CORS_ORIGIN=
+
+# Comma-separated origins allowed to call ADMIN and EDITOR routes from a browser
+# (e.g. the admin site's origin). If empty, those routes only work same-origin.
+ALLOWED_ORIGIN=
+
+# Optional, for local testing only: override upstream API base URLs
+# OPENAI_BASE_URL=
+# RELIEFWEB_BASE_URL=
+
+# Optional: DNS-over-HTTPS JSON resolver used to check integration endpoints
+# (default https://cloudflare-dns.com/dns-query). Override only for local tests.
+# DNS_RESOLVER_URL=
+
+# LOCAL TESTING ONLY. Lets deliveries go to http://127.0.0.1 or localhost.
+# Ignored unless SUPABASE_URL itself is 127.0.0.1 or localhost. Never set in production.
+# LOCAL_TEST_MODE=true
