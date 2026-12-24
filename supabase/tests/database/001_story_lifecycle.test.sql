@@ -70,7 +70,7 @@ select is((select count(*)::int from public.story_delivery_queue where story_id 
 select tests.act_as_anon();
 select is((select count(*)::int from public.stories where id = :'story_id'), 0, 'the public cannot read drafts');
 select is((select count(*)::int from public.get_public_story(:'story_id')), 0, 'get_public_story hides drafts');
-select is((select count(*)::int from public.search_public_stories('Lakeside')), 0, 'search hides drafts');
+select is((select count(*)::int from public.search_public_stories('Lakeside') s where s.id = :'story_id'), 0, 'search hides drafts');
 
 -- 3. Editing, submitting, consent, approval ------------------------------------------
 select tests.act_as(:'editor_id');
@@ -118,7 +118,7 @@ select is((select count(*)::int from public.stories where id = :'story_id'), 1, 
 select throws_ok($$ select consent_notes from public.stories limit 1 $$, '42501', null, 'consent notes are not readable by the public');
 select throws_ok($$ select source_notes from public.stories limit 1 $$, '42501', null, 'source notes are not readable by the public');
 select is((select title from public.get_public_story(:'story_id')), 'Water for Lakeside School', 'public story page');
-select ok((select count(*) >= 1 from public.search_public_stories('lakeside water')), 'full-text search finds it');
+select ok(exists(select 1 from public.search_public_stories('lakeside water') s where s.id = :'story_id'), 'full-text search finds it');
 select is((select count(*)::int from public.search_public_stories(null, 'education-bursaries') where id = :'story_id'), 0, 'category filter');
 select ok(not exists (select 1 from public.get_related_stories(:'story_id', 5) where id = :'story_id'), 'related stories exclude the story itself');
 select throws_ok($$ select public.publish_due_stories(1) $$, '42501', null, 'the public cannot run the scheduler');
