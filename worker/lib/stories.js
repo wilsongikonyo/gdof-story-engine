@@ -1,0 +1,218 @@
+import { CATEGORIES, CATEGORY_SLUGS } from '../../shared/categories.js';
+import { HttpError, requiredEnv, text } from './http.js';
+import { createResponse, parseJsonOutput } from './openai.js';
+import { supabaseRequest } from './supabase.js';
+
+const STORY_FIELDS = {
+  category_slug: { type: 'string', enum: CATEGORY_SLUGS },
+  title: { type: 'string' },
+  summary: { type: 'string' },
+  full_story: { type: 'string' },
+};
+
+export const MANUAL_STORY_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { ...STORY_FIELDS, verification_notes: { type: 'string' } },
+  required: ['category_slug', 'title', 'summary', 'full_story', 'verification_notes'],
+};
+
+export const RESEARCH_STORY_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { ...STORY_FIELDS, source_notes: { type: 'string' } },
+  required: ['category_slug', 'title', 'summary', 'full_story', 'source_notes'],
+};
+
+const CATEGORY_LIST = CATEGORIES.map((item) => item.slug + ' = ' + item.name).join('; ');
+
+// Rules every generated draft follows. Nothing here is a substitute for
+// editorial review: every draft is saved as PENDING_APPROVAL.
+const SAFETY_RULES = [
+  'Never invent beneficiaries, names, quotations, testimonials, statistics, impact figures, locations, dates, GDOF activities, outcomes or funding.',
+  'Do not claim GDOF delivered assistance or achieved an outcome unless the supplied material explicitly proves it.',
+  'If a fact is uncertain or unsupported, omit it or clearly qualify it. Never disguise an assumption as a fact.',
+  'Protect privacy: do not include full names, exact addresses, phone numbers, ID numbers, health details, ages of children or any detail that could identify a vulnerable person, unless the material states that the person consented to being named.',
+  'Use respectful, people-first, non-sensational language.',
+  'Write a compelling, specific headline (under 90 characters), a 2-3 sentence summary, and a well-structured full_story with short paragraphs separated by blank lines.',
+  'Choose exactly one category_slug from the schema.',
+  'This is an unpublished draft that requires human editorial review.',
+  'GDOF categories: ' + CATEGORY_LIST,
+];
+
+function validUrlOrNull(value) {
+  const raw = text(value, 2000);
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error();
+    return parsed.toString();
+  } catch {
+    throw new HttpError(400, 'The reference URL must be a valid http:// or https:// address.');
+  }
+}
+
+export async function getResearch(env, queryText) {
+  requiredEnv(env, ['RELIEFWEB_APPNAME']);
+  const baseUrl = (env.RELIEFWEB_BASE_URL || 'https://api.reliefweb.int').replace(/\/$/, '');
+  const url = baseUrl + '/v2/reports?appname=' + encodeURIComponent(env.RELIEFWEB_APPNAME);
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query: { value: text(queryText, 300) || 'humanitarian development food security education livelihoods community' },
+        limit: 8,
+        profile: 'list',
+        fields: { include: ['body', 'date.created', 'theme.name', 'format.name'] },
+        sort: ['date.created:desc'],
+        slim: 1,
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    throw new HttpError(503, 'The ReliefWeb research service did not respond. Try again later or use a manual brief.');
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    console.warn('ReliefWeb responded', response.status);
+    throw new HttpError(503, 'The ReliefWeb research service is unavailable (' + response.status + '). Try again later or use a manual brief.');
+  }
+  return (data.data || []).map((item) => {
+    const fields = item.fields || {};
+    return {
+      id: item.id,
+      title: fields.title || '',
+      url: fields.url || ('https://reliefweb.int/node/' + item.id),
+      date: fields.date?.created || '',
+      country: (fields.primary_country || fields.country || []).name || '',
+      source: Array.isArray(fields.source) ? fields.source.map((source) => source.name).join(', ') : '',
+      themes: Array.isArray(fields.theme) ? fields.theme.map((theme) => theme.name) : [],
+      body: String(fields.body || '').slice(0, 9000),
+    };
+  }).filter((item) => item.title && item.url);
+}
+
+// Builds the model request for one of the generation modes.
+export function buildGenerationRequest(input, research = []) {
+  const mode = String(input.generation_mode || input.mode || 'ai').toLowerCase();
+  if (mode === 'manual') {
+    const brief = text(input.brief || input.story_brief, 20000);
+    const sourceMaterial = text(input.source_material || input.sources, 30000);
+    const testimonies = text(input.testimonies, 20000);
+    const testimonyConsent = input.testimony_consent === true;
+    if (brief.length < 30) throw new HttpError(400, 'For manual mode, provide a factual brief of at least 30 characters.');
+    if (sourceMaterial.length < 20) throw new HttpError(400, 'For manual mode, provide source material or verification evidence of at least 20 characters.');
+
+    const testimonyRules = testimonies
+      ? (testimonyConsent
+        ? ['Testimonies are supplied with recorded consent. You may quote them, but only word for word, and only words that appear in the TESTIMONIES section. Attribute quotes the way the testimony itself does; never add names.']
+        : ['Testimonies are supplied WITHOUT confirmed consent to quote. Do not quote them and do not name or identify anyone in them; you may only summarise them anonymously and in general terms.'])
+      : ['No testimonies are supplied: the story must not contain any quotation.'];
+
+    return {
+      generationMode: 'manual',
+      schema: MANUAL_STORY_SCHEMA,
+      schemaName: 'gdof_manual_story',
+      instructions: [
+        'You are the editorial writer for Global Development and Opportunity Foundation (GDOF).',
+        'Turn the administrator-supplied factual brief into a clear, dignified, compelling nonprofit story draft.',
+        'Use only facts in the brief, source material and testimonies.',
+        ...SAFETY_RULES,
+        ...testimonyRules,
+        'verification_notes must list what was supplied, every quotation used and its source, what remains unverified, any privacy or consent concerns, and what an editor must check before publication.',
+      ].join('\n'),
+      input: 'FACTUAL BRIEF:\n' + brief
+        + '\n\nSOURCE MATERIAL / VERIFICATION EVIDENCE:\n' + sourceMaterial
+        + '\n\nTESTIMONIES (' + (testimonyConsent ? 'consent to quote recorded' : 'no consent to quote') + '):\n' + (testimonies || 'None supplied')
+        + '\n\nOPTIONAL REFERENCE URL:\n' + (text(input.external_reference_url, 2000) || 'Not supplied'),
+    };
+  }
+  if (!['ai', 'research', 'hybrid'].includes(mode)) {
+    throw new HttpError(400, 'generation_mode must be manual, ai, research, or hybrid.');
+  }
+  const researchText = research.map((item, index) => [
+    'SOURCE ' + (index + 1),
+    'Title: ' + item.title,
+    'URL: ' + item.url,
+    'Date: ' + item.date,
+    'Country: ' + item.country,
+    'Publisher: ' + item.source,
+    'Themes: ' + item.themes.join(', '),
+    'Extract: ' + item.body,
+  ].join('\n')).join('\n\n');
+  return {
+    generationMode: mode === 'hybrid' ? 'hybrid' : 'ai',
+    schema: RESEARCH_STORY_SCHEMA,
+    schemaName: 'gdof_research_story',
+    instructions: [
+      'You are the editorial research and impact-story writer for Global Development and Opportunity Foundation (GDOF).',
+      'Write an original, responsible, evidence-grounded nonprofit story draft using only facts supported by the supplied ReliefWeb material.',
+      'If sources describe a general humanitarian issue rather than a GDOF project, frame the result as a contextual issue brief or proposed area of response, not as a GDOF achievement.',
+      'Do not quote people from the sources unless the quotation appears word for word in the extract, and attribute it to the publisher.',
+      ...SAFETY_RULES,
+      'source_notes must identify the evidence used, source names, dates, URLs, and limitations.',
+    ].join('\n'),
+    input: 'Create one evidence-grounded GDOF story draft from these ReliefWeb records:\n\n' + researchText,
+  };
+}
+
+export async function generateStory(env, input = {}) {
+  requiredEnv(env, ['OPENAI_API_KEY', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']);
+  const mode = String(input.generation_mode || input.mode || 'ai').toLowerCase();
+  const referenceUrl = validUrlOrNull(input.external_reference_url);
+
+  let research = [];
+  if (mode !== 'manual') {
+    if (!['ai', 'research', 'hybrid'].includes(mode)) throw new HttpError(400, 'generation_mode must be manual, ai, research, or hybrid.');
+    research = await getResearch(env, input.research_query);
+    if (!research.length) throw new HttpError(422, 'ReliefWeb returned no matching reports. Try a broader research query.');
+  }
+
+  const request = buildGenerationRequest(input, research);
+  const responseData = await createResponse(env, {
+    instructions: request.instructions,
+    input: request.input,
+    max_output_tokens: 3200,
+    text: { format: { type: 'json_schema', name: request.schemaName, strict: true, schema: request.schema } },
+  });
+
+  const draft = parseJsonOutput(responseData);
+  const category = CATEGORIES.find((item) => item.slug === draft.category_slug);
+  if (!category) throw new HttpError(502, 'The AI service returned an unsupported category.');
+  if (!text(draft.title, 300) || !text(draft.full_story, 100000)) throw new HttpError(502, 'The AI service returned an empty story. Try again.');
+
+  const storyRecord = {
+    category_slug: category.slug,
+    generation_mode: request.generationMode,
+    title: text(draft.title, 300),
+    summary: text(draft.summary, 2000),
+    full_story: String(draft.full_story).slice(0, 100000),
+    media: research.map((item) => ({
+      type: 'source',
+      title: item.title,
+      url: item.url,
+      published_at: item.date || null,
+      publisher: item.source || null,
+      country: item.country || null,
+    })),
+    external_reference_url: referenceUrl || research[0]?.url || null,
+    status: 'PENDING_APPROVAL',
+  };
+  if (request.generationMode === 'manual') storyRecord.verification_notes = text(draft.verification_notes, 20000);
+  else storyRecord.source_notes = text(draft.source_notes, 20000);
+
+  const inserted = await supabaseRequest(env,
+    'stories?select=id,category_slug,generation_mode,title,summary,full_story,verification_notes,source_notes,status,created_at',
+    { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(storyRecord) });
+
+  return {
+    story: Array.isArray(inserted) ? inserted[0] : inserted,
+    category,
+    generation_mode: request.generationMode,
+    source_count: research.length,
+    verification_notes: storyRecord.verification_notes || null,
+    source_notes: storyRecord.source_notes || null,
+  };
+}
