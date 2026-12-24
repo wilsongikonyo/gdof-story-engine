@@ -7,6 +7,7 @@ import { supabase } from './supabase';
 export function useSession() {
   const [session, setSession] = useState(null);
   const [role, setRole] = useState(null);
+  const [roleReady, setRoleReady] = useState(false);
   const [ready, setReady] = useState(!supabase);
 
   useEffect(() => {
@@ -29,28 +30,33 @@ export function useSession() {
     };
   }, []);
 
+  const userId = session?.user?.id || null;
+
   useEffect(() => {
-    if (!supabase || !session?.user) {
+    if (!supabase || !userId) {
       setRole(null);
-      return;
+      setRoleReady(true);
+      return undefined;
     }
     let active = true;
+    setRoleReady(false);
     supabase
       .from('profiles')
       .select('role')
-      .eq('id', session.user.id)
+      .eq('id', userId)
       .maybeSingle()
       .then(({ data }) => {
-        if (active) setRole(data?.role || null);
+        if (active) { setRole(data?.role || null); setRoleReady(true); }
       });
     return () => { active = false; };
-  }, [session?.user?.id]);
+  }, [userId]);
 
   return {
     ready,
     session,
     user: session?.user || null,
     role,
+    roleReady,
     isEditor: role === 'editor' || role === 'admin',
     isAdmin: role === 'admin',
   };

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { LogIn } from 'lucide-react';
 import { signInWithPassword } from '../lib/auth';
 
@@ -25,8 +25,8 @@ export default function SignIn({ onSignedIn }) {
 
   return (
     <form onSubmit={handleSubmit} className="max-w-sm mx-auto bg-white border rounded-2xl p-6 space-y-4">
-      <h2 className="text-xl font-bold">Editor sign-in</h2>
-      <p className="text-sm text-slate-500">Editors and admins sign in to review stories.</p>
+      <h2 className="text-xl font-bold">Staff sign-in</h2>
+      <p className="text-sm text-slate-500">For GDOF editors and administrators. Readers do not need an account.</p>
       <div>
         <label className="text-sm font-semibold block mb-1" htmlFor="signin-email">Email</label>
         <input id="signin-email" type="email" autoComplete="username" required value={email}
@@ -37,7 +37,7 @@ export default function SignIn({ onSignedIn }) {
         <input id="signin-password" type="password" autoComplete="current-password" required value={password}
           onChange={(e) => setPassword(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" />
       </div>
-      {error && <p className="text-sm text-red-700">{error}</p>}
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <button type="submit" disabled={busy}
         className="w-full bg-emerald-800 text-white rounded-lg p-3 font-semibold disabled:opacity-50 flex items-center justify-center gap-2">
         <LogIn size={17} /> {busy ? 'Signing in...' : 'Sign in'}

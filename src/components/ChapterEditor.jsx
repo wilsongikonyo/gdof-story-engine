@@ -1,31 +1,40 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, ArrowUp, ArrowDown, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { errorText } from '../lib/format';
+import { Button, Message, inputClass } from './ui';
 
-// Optional chapters for one story. save_story_chapters() enforces the rules
-// (editor role, editable story, text required, image from this story).
+const EDITABLE = ['DRAFT', 'PENDING_APPROVAL', 'REJECTED'];
+
+// Optional chapters for one story: each has text and at most one photo or
+// video placed above it. save_story_chapters() enforces the rules (editor
+// role, editable story, text required, media from this story, not rejected).
 export default function ChapterEditor({ story, refreshKey, onChange }) {
   const [chapters, setChapters] = useState([]);
   const [media, setMedia] = useState([]);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const editable = EDITABLE.includes(story.status);
 
-  const editable = ['PENDING_APPROVAL', 'REJECTED'].includes(story.status);
-
-  async function load() {
-    const [c, m] = await Promise.all([
+  useEffect(() => {
+    let active = true;
+    Promise.all([
       supabase.rpc('get_story_chapters', { p_story_id: story.id }),
       supabase.rpc('get_story_media', { p_story_id: story.id }),
-    ]);
-    if (c.error || m.error) { setMessage('Error: ' + (c.error || m.error).message); return; }
-    setChapters((c.data || []).map((ch) => ({ heading: ch.heading || '', body: ch.body, media_id: ch.media_id || '' })));
-    setMedia((m.data || []).filter((item) => item.status !== 'REJECTED'));
-  }
+    ]).then(([c, m]) => {
+      if (!active) return;
+      if (c.error || m.error) { setMessage('Error: ' + errorText(c.error || m.error)); return; }
+      setChapters((c.data || []).map((ch) => ({ heading: ch.heading || '', body: ch.body, media_id: ch.media_id || '' })));
+      setMedia((m.data || []).filter((item) => item.status !== 'REJECTED'));
+      setDirty(false);
+    });
+    return () => { active = false; };
+  }, [story.id, refreshKey]);
 
-  useEffect(() => { load(); }, [story.id, refreshKey]);
-
-  const update = (index, patch) => setChapters((list) => list.map((ch, i) => (i === index ? { ...ch, ...patch } : ch)));
-  const move = (index, delta) => setChapters((list) => {
+  const edit = (fn) => { setChapters(fn); setDirty(true); };
+  const update = (index, patch) => edit((list) => list.map((ch, i) => (i === index ? { ...ch, ...patch } : ch)));
+  const move = (index, delta) => edit((list) => {
     const next = [...list];
     const target = index + delta;
     if (target < 0 || target >= next.length) return list;
@@ -41,51 +50,61 @@ export default function ChapterEditor({ story, refreshKey, onChange }) {
       p_chapters: chapters.map((ch) => ({ heading: ch.heading, body: ch.body, media_id: ch.media_id || null })),
     });
     setBusy(false);
-    if (error) { setMessage('Error: ' + error.message); return; }
+    if (error) { setMessage('Error: ' + errorText(error)); return; }
     setMessage('Chapters saved.');
-    load();
+    setDirty(false);
     onChange?.();
   }
 
+  function startFromStory() {
+    const parts = String(story.full_story || '').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+    edit(() => parts.slice(0, 50).map((body) => ({ heading: '', body, media_id: '' })));
+  }
+
   return (
-    <div className="border-t pt-4 space-y-3">
-      <h4 className="font-semibold text-sm">Chapters (optional)</h4>
-      <p className="text-xs text-slate-500">If a story has chapters, the public page shows them instead of the full story text. Only approved images are shown publicly.</p>
-      {message && <div className="bg-slate-100 rounded-lg p-2 text-xs break-words">{message}</div>}
+    <section className="border-t border-slate-200 pt-5 space-y-3" aria-labelledby={`chapters-${story.id}`}>
+      <h4 id={`chapters-${story.id}`} className="font-semibold text-sm">Chapters and media placement (optional)</h4>
+      <p className="text-xs text-slate-500">
+        With chapters, the public page shows them in order, each with its photo or video, instead of the plain story text.
+        Only approved media appears publicly, and the story cannot be approved while a chapter uses unapproved media.
+      </p>
+      <Message text={message} />
 
       {chapters.map((ch, index) => (
-        <div key={index} className="border rounded-lg p-3 space-y-2 text-xs">
+        <div key={index} className="border border-slate-200 rounded-xl p-3 space-y-2 text-xs bg-white">
           <div className="flex justify-between items-center">
             <strong>Chapter {index + 1}</strong>
             {editable && (
-              <span className="flex gap-2">
-                <button onClick={() => move(index, -1)} aria-label="Move up"><ArrowUp size={14} /></button>
-                <button onClick={() => move(index, 1)} aria-label="Move down"><ArrowDown size={14} /></button>
-                <button onClick={() => setChapters((list) => list.filter((_, i) => i !== index))} aria-label="Remove chapter"><Trash2 size={14} /></button>
+              <span className="flex gap-1">
+                <button type="button" className="p-1 rounded hover:bg-slate-100" onClick={() => move(index, -1)} aria-label={`Move chapter ${index + 1} up`}><ArrowUp size={14} /></button>
+                <button type="button" className="p-1 rounded hover:bg-slate-100" onClick={() => move(index, 1)} aria-label={`Move chapter ${index + 1} down`}><ArrowDown size={14} /></button>
+                <button type="button" className="p-1 rounded hover:bg-red-50 text-red-700" onClick={() => edit((list) => list.filter((_, i) => i !== index))} aria-label={`Remove chapter ${index + 1}`}><Trash2 size={14} /></button>
               </span>
             )}
           </div>
-          <input value={ch.heading} disabled={!editable} onChange={(e) => update(index, { heading: e.target.value })}
-            placeholder="Heading (optional)" className="w-full border rounded px-2 py-1" aria-label="Chapter heading" />
-          <textarea value={ch.body} disabled={!editable} onChange={(e) => update(index, { body: e.target.value })}
-            rows={4} placeholder="Chapter text" className="w-full border rounded px-2 py-1" aria-label="Chapter text" />
+          <input value={ch.heading} disabled={!editable} maxLength={300} onChange={(e) => update(index, { heading: e.target.value })}
+            placeholder="Heading (optional)" className={inputClass} aria-label={`Chapter ${index + 1} heading`} />
+          <textarea value={ch.body} disabled={!editable} rows={4} onChange={(e) => update(index, { body: e.target.value })}
+            placeholder="Chapter text" className={inputClass} aria-label={`Chapter ${index + 1} text`} />
           <select value={ch.media_id} disabled={!editable} onChange={(e) => update(index, { media_id: e.target.value })}
-            className="w-full border rounded px-2 py-1" aria-label="Chapter image">
-            <option value="">No image</option>
+            className={inputClass} aria-label={`Chapter ${index + 1} media`}>
+            <option value="">No photo or video</option>
             {media.map((m) => (
-              <option key={m.id} value={m.id}>{(m.caption || 'Untitled image')} ({m.status})</option>
+              <option key={m.id} value={m.id}>
+                {m.mime_type.startsWith('video/') ? 'Video: ' : 'Photo: '}{m.caption || m.original_filename || 'untitled'} ({m.status.toLowerCase()})
+              </option>
             ))}
           </select>
         </div>
       ))}
 
       {editable && (
-        <div className="flex gap-2">
-          <button onClick={() => setChapters((list) => [...list, { heading: '', body: '', media_id: '' }])}
-            className="border px-3 py-1 rounded text-xs flex items-center gap-1"><Plus size={13} /> Add chapter</button>
-          <button disabled={busy} onClick={save} className="bg-emerald-800 text-white px-3 py-1 rounded text-xs disabled:opacity-50">Save chapters</button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" className="text-xs" onClick={() => edit((list) => [...list, { heading: '', body: '', media_id: '' }])}><Plus size={13} aria-hidden="true" /> Add chapter</Button>
+          {chapters.length === 0 && <Button variant="outline" className="text-xs" onClick={startFromStory}>Split story text into chapters</Button>}
+          <Button className="text-xs" busy={busy} disabled={!dirty} onClick={save}>Save chapters</Button>
         </div>
       )}
-    </div>
+    </section>
   );
 }

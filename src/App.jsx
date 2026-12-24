@@ -1,515 +1,131 @@
-import React, { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import {
-  BookOpen, Key, Sparkles,
-  Copy, Check, Plus, RefreshCw,
-  Heart, GraduationCap, Users, Briefcase,
-  Globe, ShieldCheck, PawPrint, ClipboardCheck, UserCog, LogIn, LogOut
+  BookOpen, ClipboardCheck, Images, LogIn, LogOut, Menu, PenLine, Settings, UserCog, X,
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
-import { useSession, signOut } from './lib/auth';
+import { signOut, useSession } from './lib/auth';
+import { navigate, useRoute } from './lib/router';
+import PublicStories from './components/PublicStories';
+import StoryPage from './components/StoryPage';
 import SignIn from './components/SignIn';
-import ReviewQueue from './components/ReviewQueue';
-import UserRoles from './components/UserRoles';
-import StoryChapters from './components/StoryChapters';
-import PartnerKeys from './components/PartnerKeys';
-import { adminRequest } from './lib/admin';
 
-// Worker base URL. Empty means same origin (the Vite dev server proxies /api).
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+// Staff screens load on demand, so public readers download less.
+const ReviewQueue = lazy(() => import('./components/ReviewQueue'));
+const NewStory = lazy(() => import('./components/NewStory'));
+const MediaLibrary = lazy(() => import('./components/MediaLibrary'));
+const AdminPanel = lazy(() => import('./components/AdminPanel'));
+const UserRoles = lazy(() => import('./components/UserRoles'));
+import { Notice, Spinner } from './components/ui';
 
-// Only these columns are readable by the public (see the Stage 1 migration).
-const PUBLIC_STORY_COLUMNS = 'id,category_slug,title,summary,full_story,media,external_reference_url,status,created_at,updated_at';
-
-const PILLARS = [
-  { id: 0, name: 'All Pillars', icon: Globe },
-  { id: 1, name: 'Food Security & Family Support', icon: Heart },
-  { id: 2, name: 'Education & Bursaries', icon: GraduationCap },
-  { id: 3, name: 'Youth Empowerment & Entrepreneurship', icon: Users },
-  { id: 4, name: 'Employment & Sustainable Livelihoods', icon: Briefcase },
-  { id: 5, name: 'Community Development', icon: Globe },
-  { id: 6, name: 'Humanitarian & Emergency Relief', icon: ShieldCheck },
-  { id: 7, name: 'Animal Welfare & Rescue', icon: PawPrint },
+// Screens and who may see them. The role only decides what is shown here;
+// PostgreSQL enforces every permission.
+const NAV = [
+  { name: 'home', href: '#/', label: 'Stories', icon: BookOpen, show: () => true },
+  { name: 'review', href: '#/review', label: 'Review', icon: ClipboardCheck, show: (a) => a.isEditor },
+  { name: 'new', href: '#/new', label: 'Write', icon: PenLine, show: (a) => a.isEditor },
+  { name: 'media', href: '#/media', label: 'Media', icon: Images, show: (a) => a.isEditor },
+  { name: 'admin', href: '#/admin', label: 'Admin', icon: Settings, show: (a) => a.isAdmin },
+  { name: 'users', href: '#/users', label: 'Users', icon: UserCog, show: (a) => a.isAdmin },
 ];
+const EDITOR_PAGES = ['review', 'new', 'media'];
+const ADMIN_PAGES = ['admin', 'users'];
 
 export default function App() {
-  const [stories, setStories] = useState([]);
-  const [selectedPillar, setSelectedPillar] = useState(0);
-  const [activeTab, setActiveTab] = useState('stories');
-  const [clientName, setClientName] = useState('');
-  const [siteName, setSiteName] = useState('');
-  const [endpointUrl, setEndpointUrl] = useState('');
-  const [integrations, setIntegrations] = useState([]);
-  const [integrationChecks, setIntegrationChecks] = useState({});
-  const [generatedKey, setGeneratedKey] = useState('');
-  const [statusMsg, setStatusMsg] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [dbError, setDbError] = useState('');
-  const [generationMode, setGenerationMode] = useState('ai');
-  const [researchQuery, setResearchQuery] = useState('');
-  const [manualBrief, setManualBrief] = useState('');
-  const [sourceMaterial, setSourceMaterial] = useState('');
-  const [referenceUrl, setReferenceUrl] = useState('');
+  const route = useRoute();
   const auth = useSession();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [justSignedIn, setJustSignedIn] = useState(false);
 
-  // Leave editor-only tabs when the user signs out or loses the role.
+  useEffect(() => { setMenuOpen(false); }, [route.name, route.id]);
+
+  // After signing in on the sign-in page: editors go to the review queue,
+  // everyone else to the stories.
   useEffect(() => {
-    if (activeTab === 'review' && !auth.isEditor) setActiveTab(auth.user ? 'stories' : 'signin');
-    if (activeTab === 'users' && !auth.isAdmin) setActiveTab('stories');
-    if (activeTab === 'signin' && auth.isEditor) setActiveTab('review');
-  }, [auth.user?.id, auth.role]);
+    if (!justSignedIn || !auth.user || !auth.roleReady) return;
+    setJustSignedIn(false);
+    if (route.name === 'signin') navigate(auth.isEditor ? '/review' : '/');
+  }, [justSignedIn, auth.user, auth.roleReady, auth.isEditor, route.name]);
 
-  async function fetchStories() {
-    if (!supabase) {
-      setDbError('Connect Supabase to display published stories.');
-      return;
+  const items = NAV.filter((item) => item.show(auth));
+
+  function page() {
+    const needsEditor = EDITOR_PAGES.includes(route.name);
+    const needsAdmin = ADMIN_PAGES.includes(route.name);
+    if ((needsEditor || needsAdmin) && (!auth.ready || (auth.user && !auth.roleReady))) return <Spinner />;
+    if ((needsEditor || needsAdmin) && !auth.user) return <SignIn />;
+    if ((needsEditor && !auth.isEditor) || (needsAdmin && !auth.isAdmin)) {
+      return <Notice kind="warning">Your account does not have access to this page. Ask an administrator for the {needsAdmin ? 'admin' : 'editor'} role.</Notice>;
     }
-
-    setLoading(true);
-    setDbError('');
-
-    try {
-      let query = supabase
-        .from('stories')
-        .select(PUBLIC_STORY_COLUMNS)
-        .eq('status', 'PUBLISHED')
-        .order('created_at', { ascending: false })
-        .limit(30);
-
-      if (selectedPillar !== 0) {
-        const category = [null, 'food-security-family-support', 'education-bursaries', 'youth-entrepreneurship', 'employment-livelihoods', 'community-development', 'emergency-relief', 'animal-rescue-welfare'][selectedPillar];
-        query = query.eq('category_slug', category);
-      }
-
-      const { data, error } = await query;
-
-      if (error) throw error;
-      setStories(data || []);
-    } catch (error) {
-      setDbError(error.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    fetchStories();
-  }, [selectedPillar]);
-
-  // Admin actions use the signed-in admin's token (see src/lib/admin.js).
-  async function handleAdminAction(action, payload = {}) {
-    setLoading(true);
-    setStatusMsg('');
-
-    try {
-      const data = await adminRequest(action, payload);
-
-      if (action === 'create_key') {
-        setGeneratedKey(data.api_key);
-        setClientName('');
-        setStatusMsg('API key created successfully.');
-      }
-
-      if (action === 'create_integration') {
-        setGeneratedKey(data.api_key);
-        setSiteName('');
-        setEndpointUrl('');
-        setStatusMsg('Website integration created. Copy the API key now; it will not be shown again.');
-        loadIntegrations();
-      }
-
-      if (action === 'list_integrations') {
-        setIntegrations(data.integrations || []);
-        setStatusMsg('Website integrations refreshed.');
-      }
-
-      if (action === 'revoke_integration') {
-        setStatusMsg('Website integration revoked.');
-        loadIntegrations();
-      }
-
-      if (action === 'generate_now') {
-        setStatusMsg('Story generated. It will require editorial approval before publication.');
-        fetchStories();
-      }
-    } catch (error) {
-      setStatusMsg(`Error: ${error.message}`);
-    } finally {
-      setLoading(false);
+    switch (route.name) {
+      case 'home': return <PublicStories />;
+      case 'story': return route.id ? <StoryPage id={route.id} /> : <PublicStories />;
+      case 'signin':
+        return auth.user && !justSignedIn
+          ? <Notice kind="info">You are signed in as {auth.user.email}.</Notice>
+          : <SignIn onSignedIn={() => setJustSignedIn(true)} />;
+      case 'review': return <ReviewQueue initialStatus={route.params.get('status')} />;
+      case 'new': return <NewStory />;
+      case 'media': return <MediaLibrary />;
+      case 'admin': return <AdminPanel user={auth.user} />;
+      case 'users': return <UserRoles currentUserId={auth.user?.id} />;
+      default:
+        return (
+          <div className="text-center py-16">
+            <h2 className="text-xl font-bold">Page not found</h2>
+            <a href="#/" className="text-emerald-800 hover:underline mt-3 inline-block">Go to the stories</a>
+          </div>
+        );
     }
   }
 
-  // Checks each active website's URL (rules + DNS) without sending anything,
-  // and shows recent failed or dead deliveries.
-  async function checkIntegrations() {
-    setLoading(true);
-    setStatusMsg('');
-    try {
-      const data = await adminRequest('check_integrations');
-      const byId = Object.fromEntries((data.integrations || []).map((row) => [row.id, row]));
-      setIntegrationChecks(byId);
-      const problems = (data.integrations || []).filter((row) => !row.url_ok || row.failed || row.dead).length;
-      setStatusMsg(problems ? `${problems} website(s) need attention.` : 'All active websites passed the URL check.');
-      await loadIntegrations();
-    } catch (error) {
-      setStatusMsg('Error: ' + error.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadIntegrations() {
-    try {
-      const data = await adminRequest('list_integrations');
-      setIntegrations(data.integrations || []);
-    } catch (error) { setStatusMsg('Error: ' + error.message); }
-  }
-
-  const apiSample = `curl -H "x-api-key: YOUR_API_KEY" "${API_BASE_URL || window.location.origin}/api/v1/stories?limit=5"`;
-
-  async function copyText(value) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setStatusMsg('Unable to copy. Please select and copy the text manually.');
-    }
-  }
+  const linkClass = (active) => `rounded-lg px-3 py-2 text-sm font-semibold inline-flex gap-2 items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${active ? 'bg-white text-emerald-950' : 'text-white hover:bg-emerald-900'}`;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      <a href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}
+        className="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 bg-white text-emerald-900 px-3 py-2 rounded z-50">
+        Skip to content
+      </a>
       <header className="bg-emerald-950 text-white shadow-lg">
-        <div className="max-w-7xl mx-auto px-5 py-7 flex flex-col md:flex-row justify-between gap-5">
-          <div>
-            <p className="text-xs tracking-widest uppercase text-emerald-300 font-semibold">
-              Global Development and Opportunity Foundation, Inc.
-            </p>
-            <h1 className="text-3xl font-bold mt-2">
-              GDOF Impact Stories
-            </h1>
-            <p className="text-emerald-100 mt-1 text-sm">
-              Empowering People. Transforming Communities.
-            </p>
-          </div>
-
-          <nav className="flex flex-wrap gap-2 items-center">
-            <button
-              onClick={() => setActiveTab('stories')}
-              className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
-                activeTab === 'stories'
-                  ? 'bg-white text-emerald-950'
-                  : 'bg-emerald-900 text-white'
-              }`}
-            >
-              <BookOpen size={17} /> Stories
-            </button>
-
-            <button
-              onClick={() => setActiveTab('integrations')}
-              className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
-                activeTab === 'integrations'
-                  ? 'bg-white text-emerald-950'
-                  : 'bg-emerald-900 text-white'
-              }`}
-            >
-              <Key size={17} /> API & Admin
-            </button>
-
-            {auth.isEditor && (
-              <button
-                onClick={() => setActiveTab('review')}
-                className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
-                  activeTab === 'review' ? 'bg-white text-emerald-950' : 'bg-emerald-900 text-white'
-                }`}
-              >
-                <ClipboardCheck size={17} /> Review
-              </button>
-            )}
-
-            {auth.isAdmin && (
-              <button
-                onClick={() => setActiveTab('users')}
-                className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
-                  activeTab === 'users' ? 'bg-white text-emerald-950' : 'bg-emerald-900 text-white'
-                }`}
-              >
-                <UserCog size={17} /> Users
-              </button>
-            )}
-
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 flex items-center justify-between gap-4">
+          <a href="#/" className="min-w-0">
+            <p className="text-[11px] tracking-widest uppercase text-emerald-300 font-semibold truncate">Global Development and Opportunity Foundation, Inc.</p>
+            <h1 className="text-2xl sm:text-3xl font-bold mt-1">GDOF Impact Stories</h1>
+            <p className="text-emerald-100 text-sm hidden sm:block">Empowering People. Transforming Communities.</p>
+          </a>
+          <button type="button" className="md:hidden p-2 rounded-lg hover:bg-emerald-900" aria-expanded={menuOpen} aria-controls="main-nav"
+            onClick={() => setMenuOpen((open) => !open)} aria-label={menuOpen ? 'Close menu' : 'Open menu'}>
+            {menuOpen ? <X size={22} /> : <Menu size={22} />}
+          </button>
+          <nav id="main-nav" aria-label="Main" className={`${menuOpen ? 'flex' : 'hidden'} md:flex absolute md:static top-24 left-0 right-0 z-40 bg-emerald-950 md:bg-transparent flex-col md:flex-row gap-1 md:gap-2 p-4 md:p-0 shadow-lg md:shadow-none md:items-center`}>
+            {items.map((item) => {
+              const Icon = item.icon;
+              const active = route.name === item.name || (item.name === 'home' && route.name === 'story');
+              return (
+                <a key={item.name} href={item.href} className={linkClass(active)} aria-current={active ? 'page' : undefined}>
+                  <Icon size={16} aria-hidden="true" /> {item.label}
+                </a>
+              );
+            })}
             {supabase && (auth.user ? (
-              <button
-                onClick={() => signOut()}
-                title={auth.user.email}
-                className="rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center bg-emerald-900 text-white"
-              >
-                <LogOut size={17} /> Sign out
+              <button type="button" onClick={() => signOut().then(() => navigate('/'))} title={auth.user.email} className={linkClass(false)}>
+                <LogOut size={16} aria-hidden="true" /> Sign out
               </button>
             ) : (
-              <button
-                onClick={() => setActiveTab('signin')}
-                className={`rounded-lg px-4 py-3 text-sm font-semibold flex gap-2 items-center ${
-                  activeTab === 'signin' ? 'bg-white text-emerald-950' : 'bg-emerald-900 text-white'
-                }`}
-              >
-                <LogIn size={17} /> Sign in
-              </button>
+              <a href="#/signin" className={linkClass(route.name === 'signin')}><LogIn size={16} aria-hidden="true" /> Staff sign-in</a>
             ))}
           </nav>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-5 py-10">
-
-        {activeTab === 'signin' ? (
-          <SignIn onSignedIn={() => setActiveTab('stories')} />
-        ) : activeTab === 'review' && auth.isEditor ? (
-          <ReviewQueue />
-        ) : activeTab === 'users' && auth.isAdmin ? (
-          <UserRoles currentUserId={auth.user?.id} />
-        ) : activeTab === 'stories' ? (
-          <>
-            <div className="mb-8">
-              <h2 className="text-2xl font-bold">Our Impact Stories</h2>
-              <p className="text-slate-500 mt-2">
-                Discover the programmes and initiatives transforming communities.
-              </p>
-            </div>
-
-            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-10">
-              {PILLARS.slice(1).map((pillar) => {
-                const Icon = pillar.icon;
-
-                return (
-                  <button
-                    key={pillar.id}
-                    onClick={() => setSelectedPillar(pillar.id)}
-                    className={`text-left rounded-xl p-4 border transition ${
-                      selectedPillar === pillar.id
-                        ? 'bg-emerald-900 text-white border-emerald-900'
-                        : 'bg-white border-slate-200 hover:border-emerald-600'
-                    }`}
-                  >
-                    <Icon size={22} className="mb-3" />
-                    <span className="text-sm font-semibold">
-                      {pillar.id}. {pillar.name}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap gap-2 mb-7">
-              {PILLARS.slice(0, 1).map((pillar) => (
-                <button
-                  key={pillar.id}
-                  onClick={() => setSelectedPillar(0)}
-                  className="bg-emerald-700 text-white px-4 py-2 rounded-full text-sm"
-                >
-                  All Stories
-                </button>
-              ))}
-              <button
-                onClick={fetchStories}
-                className="bg-white border rounded-full px-4 py-2 text-sm flex items-center gap-2"
-              >
-                <RefreshCw size={14} /> Refresh
-              </button>
-            </div>
-
-            {dbError && (
-              <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 mb-6 text-sm">
-                {dbError}
-              </div>
-            )}
-
-            {loading ? (
-              <div className="text-center py-16 text-slate-500">
-                Loading stories...
-              </div>
-            ) : stories.length === 0 ? (
-              <div className="bg-white border rounded-2xl p-12 text-center">
-                <BookOpen size={42} className="mx-auto text-emerald-700 mb-4" />
-                <h3 className="text-xl font-bold">Stories are coming soon</h3>
-                <p className="text-slate-500 mt-2">
-                  GDOF impact stories will appear here once they have been
-                  reviewed and approved for publication.
-                </p>
-              </div>
-            ) : (
-              <div className="grid md:grid-cols-2 gap-6">
-                {stories.map((story) => (
-                  <article
-                    key={story.id}
-                    className="bg-white border rounded-xl p-6 shadow-sm"
-                  >
-                    <p className="text-xs font-semibold text-emerald-700 mb-3">
-                      {story.category_slug?.replaceAll('-', ' ').toUpperCase() || 'GDOF STORY'}
-                    </p>
-
-                    <h3 className="text-xl font-bold mb-3">
-                      {story.title}
-                    </h3>
-
-                    <p className="text-slate-500 italic text-sm mb-4">
-                      {story.summary}
-                    </p>
-
-                    <StoryChapters story={story} />
-
-                    <div className="border-t mt-5 pt-4 flex justify-between text-xs text-slate-400">
-                      <span>GDOF</span>
-                      <span>
-                        {story.created_at ? new Date(story.created_at).toLocaleDateString() : ''}
-                      </span>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="grid lg:grid-cols-2 gap-7">
-
-            <section className="bg-white border rounded-2xl p-6">
-              <h2 className="text-xl font-bold mb-2">
-                External Website API
-              </h2>
-              <p className="text-sm text-slate-500 mb-5">
-                Issue website-specific API keys and deliver stories to independent partner websites.
-              </p>
-
-              <div className="bg-slate-950 text-white p-4 rounded-xl text-xs overflow-x-auto">
-                <pre className="whitespace-pre-wrap">{apiSample}</pre>
-              </div>
-
-              <button
-                onClick={() => copyText(apiSample)}
-                className="mt-4 bg-slate-900 text-white px-4 py-2 rounded-lg text-sm flex gap-2 items-center"
-              >
-                {copied ? <Check size={16} /> : <Copy size={16} />}
-                {copied ? 'Copied' : 'Copy API example'}
-              </button>
-            </section>
-
-            {!auth.isAdmin ? (
-              <section className="bg-white border rounded-2xl p-6 space-y-3">
-                <h2 className="text-xl font-bold">Administrator Controls</h2>
-                <p className="text-sm text-slate-500">
-                  {auth.user ? 'Your account does not have the admin role.' : 'Sign in with an admin account to generate stories and manage keys and website integrations.'}
-                </p>
-              </section>
-            ) : (
-            <section className="bg-white border rounded-2xl p-6 space-y-5">
-              <h2 className="text-xl font-bold">Administrator Controls</h2>
-              <p className="text-xs text-slate-500">Signed in as {auth.user?.email}. Key and integration changes are recorded in the admin audit log.</p>
-
-              <div className="border-t pt-5 space-y-3">
-                <h3 className="font-semibold text-sm">Story Generation Studio</h3>
-                <p className="text-xs text-slate-500">Choose how to prepare a draft. Every generated story remains pending editorial approval.</p>
-                <label className="text-sm font-semibold block">Generation method</label>
-                <select value={generationMode} onChange={(e) => setGenerationMode(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm">
-                  <option value="ai">AI research (ReliefWeb)</option>
-                  <option value="manual">Manual factual brief</option>
-                </select>
-                {generationMode === 'ai' ? (
-                  <div>
-                    <label className="text-sm font-semibold block mb-1">Research topic</label>
-                    <textarea value={researchQuery} onChange={(e) => setResearchQuery(e.target.value)} placeholder="e.g. food security and drought response in Kenya" rows={3} className="w-full border rounded-lg px-3 py-2 text-sm" />
-                    <p className="text-xs text-slate-500 mt-1">Leave blank to use the default humanitarian research query.</p>
-                  </div>
-                ) : (
-                  <>
-                    <div>
-                      <label className="text-sm font-semibold block mb-1">Factual story brief</label>
-                      <textarea value={manualBrief} onChange={(e) => setManualBrief(e.target.value)} placeholder="Describe the verified event, programme, people served (without sensitive identifying details), location, dates and outcomes." rows={5} className="w-full border rounded-lg px-3 py-2 text-sm" />
-                    </div>
-                    <div>
-                      <label className="text-sm font-semibold block mb-1">Source material / verification evidence</label>
-                      <textarea value={sourceMaterial} onChange={(e) => setSourceMaterial(e.target.value)} placeholder="Paste source notes, reports, approved programme information or evidence. Include source names and dates." rows={4} className="w-full border rounded-lg px-3 py-2 text-sm" />
-                    </div>
-                    <div>
-                      <label className="text-sm font-semibold block mb-1">Reference URL (optional)</label>
-                      <input type="url" value={referenceUrl} onChange={(e) => setReferenceUrl(e.target.value)} placeholder="https://..." className="w-full border rounded-lg px-3 py-2 text-sm" />
-                    </div>
-                  </>
-                )}
-                <button
-                  disabled={loading || (generationMode === 'manual' && (manualBrief.trim().length < 30 || sourceMaterial.trim().length < 20))}
-                  onClick={() => handleAdminAction('generate_now', generationMode === 'manual'
-                    ? { generation_mode: 'manual', brief: manualBrief, source_material: sourceMaterial, external_reference_url: referenceUrl }
-                    : { generation_mode: 'ai', research_query: researchQuery })}
-                  className="w-full bg-emerald-800 text-white rounded-lg p-3 font-semibold disabled:opacity-50 flex items-center justify-center gap-2"
-                >
-                  <Sparkles size={17} />
-                  {loading ? 'Generating...' : generationMode === 'manual' ? 'Generate from Manual Brief' : 'Generate Research Story'}
-                </button>
-              </div>
-
-
-              <div className="border-t pt-5">
-                <h3 className="font-semibold text-sm mb-2">Register a Website Integration</h3>
-                <p className="text-xs text-slate-500 mb-3">Each website receives its own API key. Story Engine sends new stories to its HTTPS endpoint.</p>
-                <input value={siteName} onChange={(e) => setSiteName(e.target.value)} placeholder="Website name (e.g. GDOF Main Website)" className="w-full border rounded-lg px-3 py-2 text-sm mb-2" />
-                <input type="url" value={endpointUrl} onChange={(e) => setEndpointUrl(e.target.value)} placeholder="https://example.org/api/story-ingest" className="w-full border rounded-lg px-3 py-2 text-sm mb-2" />
-                <button disabled={loading || !siteName.trim() || !endpointUrl.trim()} onClick={() => handleAdminAction('create_integration', { site_name: siteName, endpoint_url: endpointUrl })} className="bg-emerald-800 text-white px-4 py-2 rounded-lg text-sm disabled:opacity-50 flex items-center gap-2">
-                  <Plus size={16} /> Create website API key
-                </button>
-                {generatedKey && (
-                  <div className="mt-3 bg-emerald-50 border border-emerald-200 rounded-lg p-3">
-                    <p className="text-xs font-semibold mb-2">New API Key — copy it now; it is shown only once.</p>
-                    <p className="text-xs font-mono break-all">{generatedKey}</p>
-                    <button onClick={() => copyText(generatedKey)} className="text-xs text-emerald-800 underline mt-2">Copy key</button>
-                  </div>
-                )}
-                <div className="border-t mt-5 pt-4">
-                  <div className="flex justify-between items-center mb-3">
-                    <h3 className="font-semibold text-sm">Registered Websites</h3>
-                    <div className="flex gap-3">
-                      <button onClick={checkIntegrations} disabled={loading} className="text-xs underline text-emerald-800">Check URLs</button>
-                      <button onClick={loadIntegrations} disabled={loading} className="text-xs underline text-emerald-800">Refresh</button>
-                    </div>
-                  </div>
-                  {integrations.length === 0 ? <p className="text-xs text-slate-500">No integrations loaded. Select Refresh to view registered websites.</p> : integrations.map((site) => (
-                    <div key={site.id} className="border rounded-lg p-3 mb-2 text-xs">
-                      <div className="flex justify-between gap-3"><strong>{site.site_name}</strong><span className={site.is_active && !site.revoked_at ? 'text-emerald-700' : 'text-red-600'}>{site.is_active && !site.revoked_at ? 'Active' : 'Revoked'}</span></div>
-                      <p className="text-slate-500 break-all mt-1">{site.endpoint_url}</p>
-                      <p className="text-slate-400 mt-1">Key prefix: {site.api_key_prefix}</p>
-                      {integrationChecks[site.id] && (() => {
-                        const check = integrationChecks[site.id];
-                        return (
-                          <div className={`mt-2 rounded p-2 ${check.url_ok && !check.failed && !check.dead ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'}`}>
-                            <p>{check.url_ok ? 'URL check passed.' : `URL refused: ${check.problem}`}</p>
-                            {(check.failed > 0 || check.dead > 0) && <p>{check.failed} failed, {check.dead} stopped deliveries. Last error: {check.last_error}</p>}
-                          </div>
-                        );
-                      })()}
-                      {site.is_active && !site.revoked_at && <button onClick={() => handleAdminAction('revoke_integration', { integration_id: site.id })} className="text-red-600 underline mt-2">Revoke key</button>}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <PartnerKeys onCopy={copyText} />
-
-              {statusMsg && (
-                <div className="bg-slate-100 rounded-lg p-3 text-sm break-words">
-                  {statusMsg}
-                </div>
-              )}
-            </section>
-            )}
-          </div>
-        )}
+      <main id="main" tabIndex={-1} className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 focus:outline-none">
+        {!supabase && <Notice kind="warning" className="mb-6">The story service is not configured (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).</Notice>}
+        {supabase && <Suspense fallback={<Spinner />}>{page()}</Suspense>}
       </main>
 
-      <footer className="bg-emerald-950 text-emerald-100 py-8 text-center">
+      <footer className="bg-emerald-950 text-emerald-100 py-8 text-center px-4">
         <p className="font-semibold">Global Development and Opportunity Foundation, Inc.</p>
-        <p className="text-xs mt-2 text-emerald-300">
-          Empowering People. Transforming Communities.
-        </p>
+        <p className="text-xs mt-2 text-emerald-300">Empowering People. Transforming Communities.</p>
       </footer>
     </div>
   );
