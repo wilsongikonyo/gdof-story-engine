@@ -85,3 +85,20 @@ begin
     end if;
 end;
 $$;
+
+-- Stage 5: a private draft (never public, never delivered).
+insert into public.stories (
+    id, category_slug, generation_mode, title, summary, full_story,
+    status, source_notes, verification_notes
+) values (
+    '00000000-0000-4000-8000-000000000005',
+    'community-development',
+    'editor',
+    'Seed: private draft',
+    'A locally seeded draft that only editors can see.',
+    'This draft is test data and must not be visible to the public.',
+    'DRAFT',
+    'SEED PRIVATE DRAFT SOURCE NOTE',
+    'SEED PRIVATE DRAFT VERIFICATION NOTE'
+)
+on conflict (id) do nothing;
