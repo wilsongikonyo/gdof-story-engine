@@ -1,129 +1,190 @@
-# Deploying Stage 5 to production
+# Production release checklist
 
-Do these steps yourself. Nothing here has been run against production. All Stage 5 work was tested only against a local Supabase in Docker.
+The production release has **not** been done. Follow these steps in order. Every command runs in **PowerShell**, in the project folder:
 
-**Branch:** `fix/stage-5-completion` (local commits, not pushed).
+```powershell
+cd C:\Users\Wilson\gdof-story-engine
+```
 
-**Migrations to apply, in order:**
+## What this release changes in production
 
-1. `supabase/migrations/20261221000001_story_lifecycle.sql`
-2. `supabase/migrations/20261221000002_media_library.sql`
-3. `supabase/migrations/20261221000003_rate_limits.sql`
+- **Database:** 10 migration files, applied in filename order:
+  `20261216000001`, `20261216000002`, `20261217000001`, `20261218000001`, `20261219000001`, `20261220000001`, `20261221000001`, `20261221000002`, `20261221000003`, `20261224000001`.
+  - They add tables, columns and functions, and replace old triggers.
+  - They delete no stories, users, keys, websites or delivery records. This was rehearsed locally on a copy shaped like production: every original row was unchanged afterwards.
+- **Cloudflare Worker** `gdof-story-engine-api`: new code. It now also serves the website, from the same address as the API.
+- **Partner websites:** stories are sent when published, never as drafts. Existing websites keep receiving the old `story.created` event (legacy format). See [PARTNER_INTEGRATION.md](PARTNER_INTEGRATION.md).
+- **Short outage of the public story list.** The site that is live now reads stories in a way the new security rules block. It shows no stories from the database update (step 13) until the new site goes live (step 14), normally a few minutes. Do steps 12–15 together, at a quiet time.
 
-Stages 1–4 (`20261216*` to `20261220*`) must already be applied. If they are not, apply those first, in filename order.
+---
 
-## 0. Before you start
+## Part A — Preparation (production is not changed)
 
-- [ ] `npm ci && npm run check` passes on the commit you will deploy (lint, unit tests, build, Worker bundle).
-- [ ] With Docker running: `npm run test:db` and `npm run test:e2e` pass against the local stack.
-- [ ] **Back up the production database** (Supabase dashboard → Database → Backups, or `pg_dump`). The migrations do not delete data, but take a backup anyway.
-- [ ] Choose a quiet time. The database and the Worker must be updated **together**:
-  - The old Worker cannot upload media against the new database.
-  - The new Worker cannot deliver stories against the old database.
-  - Plan to deploy the Worker within a few minutes of the migration.
+1. **Review and merge the code.**
+   - Open https://github.com/wilsongikonyo/gdof-story-engine/compare/main...fix/stage-5-completion and click **Create pull request**.
+   - Wait until the **CI** checks show green ticks. If any is red, stop and ask.
+   - Merge only when you are satisfied. Then run:
+     ```powershell
+     git checkout main
+     git pull
+     npm ci
+     ```
 
-## 1. Tell partner websites first
+2. **(Optional, takes days) Request a ReliefWeb application name.** Research mode needs one; manual briefs work without it.
+   - Fill in ReliefWeb's form, linked from https://apidoc.reliefweb.int/ ("Request one with this short form").
+   - Use a name such as `gdof-stories-<random letters>`.
+   - Store the approved name in step 7.
 
-Delivery changes in this release:
+3. **Run the read-only production check.**
+   - Open the Supabase dashboard → your project → **SQL Editor** → **New query**.
+   - Paste the whole of `scripts/production-preflight.sql` and click **Run**. It changes nothing.
+   - Expected results:
+     - Row 3 = `yes`.
+     - Rows 6, 7, 8, 9 and 10 = `no`.
+     - Row 2 is either `(none)` or exactly `202612040001, 202612050001, 202612110001`.
+   - **If anything else appears, stop** and send the result table to your developer.
+   - Note rows 1, 12 and 17. Later steps depend on them.
 
-| Before | After |
-|---|---|
-| A story was sent when it was **created**, as `x-gdof-event: story.created`, even before review | A story is sent only when it is **published** (`story.published`), and again when it is **unpublished** (`story.unpublished`) |
-| No revision | Body has `revision`; `idempotency-key` is `<delivery id>:<revision>` |
-| No media | `cover_image_path` and `chapters[].media_path` are absolute media URLs |
+4. **If row 12 is more than 0, tell the partner websites** at least a few days before the release. Send them `PARTNER_INTEGRATION.md`. Their current code keeps working, but they should match stories on `story.id` and remove old drafts.
 
-Each partner endpoint must:
+5. **Sign in to the tools** (each opens a browser window):
+   ```powershell
+   npx supabase login
+   npx supabase link --project-ref YOUR_PROJECT_REF
+   npx wrangler login
+   ```
+   - `YOUR_PROJECT_REF` is the code in your Supabase dashboard address: `https://supabase.com/dashboard/project/YOUR_PROJECT_REF`.
+   - `link` asks for the database password: Dashboard → Project Settings → Database. Reset it there if you don't know it.
 
-- accept `story.published` (create or update by `story.id`) and `story.unpublished` (hide or delete by `story.id`);
-- ignore a revision lower than one it has already applied.
+6. **Find the Worker's address.**
+   - Cloudflare dashboard → **Workers & Pages** → `gdof-story-engine-api` → **Settings** → **Domains & Routes**.
+   - Copy the address, for example `https://gdof-story-engine-api.YOURNAME.workers.dev`. This is `WORKER_URL` below.
 
-Payload details are in README.md, Stage 5, "Publishing and delivery".
+7. **Check the Worker secrets** (this lists names only, never values):
+   ```powershell
+   npx wrangler secret list
+   ```
+   The list must contain:
 
-**Earlier drafts.** Under the old behaviour, partners received every story when it was created, including stories that were never approved. Ask them to remove any copy of a story they have not received as `story.published` after this release.
+   | Name | If it is missing |
+   |---|---|
+   | `SUPABASE_URL` | Dashboard → Project Settings → API → Project URL |
+   | `SUPABASE_SERVICE_ROLE_KEY` | Dashboard → Project Settings → API → `service_role` key |
+   | `OPENAI_API_KEY` | Your OpenAI account → API keys |
+   | `API_KEY_ENCRYPTION_SECRET` | Generate one: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. If this name **is** in the list, never change it: registered websites would stop receiving stories. |
+   | `PUBLIC_API_BASE_URL` | New: paste `WORKER_URL` from step 6 |
+   | `RELIEFWEB_APPNAME` | Only when ReliefWeb has approved your name (step 2) |
 
-**One-time re-send.** Right after the migration, existing queue rows for stories that are currently published become `story.published` events. The next delivery run sends each of them once to each website, even if the website already had that story.
+   To add one, run `npx wrangler secret put NAME` and paste the value when asked.
+   - `ALLOWED_ORIGIN` is **not** needed, because the website and the API now share one address.
+   - `ADMIN_SECRET` is optional (scripts only). Leave it as it is.
+   - **Never set `LOCAL_TEST_MODE` in production.**
 
-## 2. Apply the migrations
+8. **Confirm the website settings file.** `.env.local` must contain `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for the production project. It already does on this computer. Do not add `VITE_API_BASE_URL`.
 
-Pick one method:
+9. **Check that everything builds and passes:**
+   ```powershell
+   npm run check
+   ```
+   It must end without errors. It runs the code checks, 65 tests, the website build and a test bundle of the Worker. It does not contact production.
 
-- **Supabase CLI** (from a machine linked to the production project):
-  ```bash
-  npx supabase db push --dry-run    # confirm only the three 20261221* files are listed
-  npx supabase db push
+10. **Back up the production database.** Start **Docker Desktop** first, then:
+    ```powershell
+    mkdir "$HOME\Documents\gdof-backup-before-release"
+    npx supabase db dump --remote -f "$HOME\Documents\gdof-backup-before-release\schema.sql"
+    npx supabase db dump --remote --data-only -f "$HOME\Documents\gdof-backup-before-release\data.sql"
+    ```
+    - Both files must exist and must not be empty.
+    - They contain private data. Keep them out of the project folder and never upload them.
+    - On a paid Supabase plan, also check Dashboard → **Database → Backups** that a recent backup exists.
+
+11. **Preview the database update.** This changes nothing:
+    - If row 1 of step 3 was `no`, first record that the three original migrations are already in place:
+      ```powershell
+      npx supabase migration repair --remote --status applied 202612040001 202612050001 202612110001
+      ```
+    - Then:
+      ```powershell
+      npx supabase db push --remote --dry-run
+      ```
+    - It must list **exactly the 10 files** named at the top of this page, and nothing else.
+    - If it lists others, or says remote migrations are missing locally, stop and ask.
+
+## Part B — Release (about 15 minutes, at a quiet time)
+
+12. Tell staff not to edit stories for the next 15 minutes.
+
+13. **Update the database:**
+    ```powershell
+    npx supabase db push --remote
+    ```
+    - Answer `Y`.
+    - It must finish with no `ERROR` line. If it stops with an error, go to "If something goes wrong" below.
+
+14. **Publish the new Worker and website** (runs all checks again first):
+    ```powershell
+    npm run deploy
+    ```
+    It ends by printing the Worker address.
+
+15. **Check that it is live:**
+    - Open `WORKER_URL/api/v1/health`. It should show `"version":"1.1.0"`.
+    - Open `WORKER_URL/`. The GDOF Impact Stories page should list the published stories.
+    - Run the check from step 3 again. Rows 6–10 should now be `yes`.
+
+## Part C — After the release
+
+16. **If row 17 of step 3 was `no`, create the first admin:**
+    - Supabase dashboard → **Authentication → Users → Add user → Create new user**. Enter your email and a strong password, and tick **Auto Confirm User**.
+    - Then in **SQL Editor**, run (with your email):
+      ```sql
+      update public.profiles set role = 'admin'
+       where id = (select id from auth.users where email = 'you@example.org');
+      ```
+
+17. **Close open sign-up.** Supabase dashboard → **Authentication**:
+    - **Sign In / Providers**: turn **off** "Allow new users to sign up". Add staff from **Users → Add user** instead, then give them a role in the site's **Users** page.
+    - **Passwords** (or Policies): minimum length **12**. Turn on leaked-password protection if your plan has it.
+    - **URL Configuration**: Site URL = `WORKER_URL`.
+
+18. **Check the AI services.**
+    - Sign in at `WORKER_URL/#/signin` → **Admin** → **Check AI services**.
+    - OpenAI should be ✓. If it says the model is not available, ask your developer to change `OPENAI_MODEL` in `wrangler.toml`.
+    - ReliefWeb shows ✗ until step 2 is done. That's expected; manual briefs still work.
+
+19. **Smoke test.**
+    - **Write:** write a test story, submit it, record consent, approve it, and publish it. It should appear on the public page.
+    - **Media:** upload a photo, add a caption and description, and approve it.
+    - **Unpublish:** unpublish the story with a reason. It should disappear from the public page.
+    - **Websites** (if row 12 > 0): **Admin → Partner websites → Check URLs** should show no stopped deliveries after 10 minutes.
+
+20. **Record consent for stories published before this release.** They stay public, but no consent is on record for them yet.
+    - Open **Review → Published** and open each story.
+    - Record how consent was obtained, or unpublish the story if there was none.
+
+21. **When each partner confirms they are ready**, click **Switch to v2 events** for that website in **Admin → Partner websites**.
+
+22. **Old copies of the site.** If an earlier version of the stories site was put online somewhere other than `WORKER_URL`, that copy now fails to load stories. Take it down, or point that address at `WORKER_URL`: Cloudflare → the Worker → Settings → Domains & Routes → **Add custom domain**.
+
+---
+
+## If something goes wrong
+
+- **Step 13 stops with an error.**
+  - The tool stops at the failing file. The files before it stay applied.
+  - Do not retry blindly. Copy the full message and ask your developer. The old site keeps working until a file has applied, and stops listing stories once one has.
+- **Step 14 fails.**
+  - The database is already updated. Fix the reported problem, then run `npm run deploy` again.
+  - The public story list is down until it succeeds.
+- **The new Worker misbehaves after step 14:**
+  ```powershell
+  npx wrangler rollback
   ```
-- **SQL editor:** run the three files in order, each as a whole.
+  This restores the previous Worker version. The old code does not fully work with the new database: use it only as a stopgap while the problem is fixed.
+- **A full return to the state before the release** means restoring the database backup from step 10.
+  - With a paid plan: Dashboard → Database → Backups → **Restore**.
+  - With the dump files: ask your developer.
+  - Then run `npx wrangler rollback`.
+  - Anything created after the backup is lost.
 
-Then check them:
-
-```sql
-select status, count(*), count(published_at) from public.stories group by 1;   -- published_at filled for PUBLISHED
-select event_type, delivery_status, count(*) from public.website_delivery_queue group by 1, 2;
-select tgname from pg_trigger where tgrelid = 'public.stories'::regclass and not tgisinternal;
--- expect trg_queue_story_publication_events; no trg_enqueue_story_for_websites / on_story_created_queue_delivery
-```
-
-The migration also sets the `story-media` bucket's size limit to 25 MB and allows `video/mp4` and `video/webm`. It adds no storage policies; the bucket stays private.
-
-## 3. Worker settings
-
-Use `npx wrangler secret put <NAME>` for secrets. Never print or commit their values.
-
-| Name | Action |
-|---|---|
-| `PUBLIC_API_BASE_URL` | **New, recommended.** The Worker's public URL, for example `https://api.example.org`. Without it, media links in delivered stories are relative paths. |
-| `ALLOWED_ORIGIN` | **Required** if the staff site is on a different origin from the Worker: the staff site's origin, for example `https://stories.example.org`. Without it, editor and admin routes work same-origin only. |
-| `API_KEY_ENCRYPTION_SECRET` | Must already be set if websites are registered. Do **not** change it: existing website keys could no longer be decrypted. |
-| `OPENAI_MODEL` (`wrangler.toml` `[vars]`) | Confirm the configured model name exists for your OpenAI account and supports the Responses API with structured output and image input. |
-| `OPENAI_API_KEY`, `RELIEFWEB_APPNAME`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Unchanged |
-| `LOCAL_TEST_MODE` | Must **not** be set in production |
-
-The cron trigger (`*/5 * * * *`) is unchanged. It now also publishes scheduled stories.
-
-## 4. Deploy the Worker
-
-```bash
-npm run check:worker     # dry run: bundles without deploying
-npx wrangler deploy
-curl https://YOUR-WORKER/api/v1/health    # expect "version":"1.1.0"
-```
-
-## 5. Deploy the frontend
-
-```bash
-npm ci
-npm run build            # uses VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, VITE_API_BASE_URL from the environment / .env.local
-```
-
-Upload the new `dist/` to your static host. **Do not upload an old `dist/`.** The copy built on 12 December still contains the removed `x-admin-secret` admin flow.
-
-## 6. Supabase Auth settings (dashboard)
-
-These settings are outside the code:
-
-- [ ] **Turn off open sign-up** (Authentication → Sign In / Providers → "Allow new users to sign up"). Invite staff instead. New accounts only get the `researcher` role, which sees what the public sees, but closing sign-up removes the need for that safeguard.
-- [ ] **Minimum password length** of at least 12 characters, and leaked-password protection if your plan has it.
-- [ ] Confirm the site URL and redirect URLs point to the production frontend.
-
-## 7. Smoke test (production)
-
-1. **Signed out:** the public page lists only published stories; a draft's `#/story/<id>` link shows "Story not found".
-2. **As an editor:** write a draft, submit it, record consent, approve it, then schedule it 10 minutes ahead. Within 5 minutes of that time it should appear publicly.
-3. **Media:** upload an image and a short MP4, caption and approve them, and place them in a chapter. They should show on the public page once the story is published.
-4. **Delivery:** Admin → Partner websites → **Check URLs** shows no stopped deliveries. Once the cron has run, the new story shows as delivered.
-5. **Unpublish** the test story with a reason. It should disappear publicly, and websites should receive `story.unpublished`.
-6. **Partner API:** `GET /api/v1/stories?limit=1&include=chapters` with a partner key.
-
-## 8. Stories published before this release
-
-They stay published, but no consent is recorded for them; the consent rule applies only to new approvals and publications. Review them in **Review → Published** and record consent for each one. Unpublish any story without consent.
-
-## Rolling back
-
-1. Redeploy the previous Worker and frontend.
-2. Run, in order:
-   1. `supabase/rollback/20261221000003_down.sql`
-   2. `supabase/rollback/20261221000002_down.sql`
-   3. `supabase/rollback/20261221000001_down.sql`
-
-The rollbacks keep every column, story, review and media history row, and queue row. They restore the Stage 4 functions and the create-time delivery triggers.
+The rollback scripts in `supabase/rollback/` undo database stages one at a time for developers. They are not needed for the steps above.

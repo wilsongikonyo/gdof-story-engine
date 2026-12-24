@@ -6,7 +6,7 @@ Impact stories for the Global Development and Opportunity Foundation: a public s
 
 | Part | Where | Role |
 |---|---|---|
-| Frontend | `src/` (React 19, Vite, Tailwind) | Public stories and story pages; staff screens for review, writing, media, administration and users |
+| Frontend | `src/` (React 19, Vite, Tailwind) | Public stories and story pages; staff screens for review, writing, media, administration and users. Built into `dist/` and served by the Worker (`[assets]` in `wrangler.toml`), so the site and the API share one address. |
 | API | `worker/` (Cloudflare Worker, `wrangler.toml`) | Admin and editor actions, AI generation and captions, media upload and serving, partner API, delivery cron (every 5 minutes) |
 | Database | `supabase/migrations/` (Supabase Postgres, Auth, Storage) | Stories, review history, media, chapters, integrations, delivery queues, rate limits. Every permission is enforced here. |
 | Shared | `shared/categories.js` | The seven programme categories, used by the Worker and the frontend |
@@ -25,6 +25,7 @@ Stories are never public until an editor approves **and** publishes them. AI onl
 | `npm run test:e2e` | End-to-end test: the Worker running in Node against the local stack, with mock OpenAI and partner servers |
 | `npm run check:worker` | Bundles the Worker without deploying (`wrangler deploy --dry-run`) |
 | `npm run check` | lint + test + build + check:worker |
+| `npm run deploy` | `check`, then `wrangler deploy` (Worker and website). **Production only, by the owner** |
 
 `test:db` and `test:e2e` refuse to run against anything but `127.0.0.1`/`localhost`.
 
@@ -39,7 +40,7 @@ Names only; see `.dev.vars.example`. In production, secrets are set with `wrangl
 | `OPENAI_MODEL` | yes (`wrangler.toml` `[vars]`) | OpenAI model name |
 | `RELIEFWEB_APPNAME` | for research mode | ReliefWeb API application name |
 | `API_KEY_ENCRYPTION_SECRET` | for website integrations | Encrypts stored website delivery keys |
-| `ALLOWED_ORIGIN` | yes, unless same origin | Browser origins allowed on admin and editor routes |
+| `ALLOWED_ORIGIN` | only if the staff site is hosted elsewhere | Browser origins allowed on admin and editor routes. Not needed when the Worker serves the site (the default). |
 | `CORS_ORIGIN` | optional (`[vars]`) | Browser origins allowed on public routes (default `*`) |
 | `PUBLIC_API_BASE_URL` | recommended | Public Worker URL, used to turn media paths in delivered stories into absolute URLs |
 | `ADMIN_SECRET` | optional | Shared secret for scripts (`x-admin-secret`); signed-in admins do not need it |
@@ -61,7 +62,7 @@ Frontend (`.env.example`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_
 
 Admin routes accept a signed-in admin's Supabase token (`authorization: Bearer …`) or `x-admin-secret`. Editor routes need an editor or admin token. Unknown routes return 404, wrong methods 405.
 
-Production rollout steps are in [DEPLOYMENT.md](DEPLOYMENT.md). The sections below record each stage; where a later stage changed a rule, the earlier section says so.
+Production rollout steps are in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md); partner guidance is in [PARTNER_INTEGRATION.md](PARTNER_INTEGRATION.md). The sections below record each stage; where a later stage changed a rule, the earlier section says so.
 
 ## Independent website integrations
 
@@ -244,7 +245,7 @@ Before deploying, set `ALLOWED_ORIGIN` on the Worker to the admin site's origin 
 
 The URL and its DNS are checked when an integration is created **and again before every delivery**, so older stored URLs and names whose DNS changes later are covered. Deliveries do not follow redirects (a redirect counts as a failed attempt) and time out after 15 seconds. Only the destination's status code is stored for a failed delivery, never its response text, and at most 64 KB of a response is read. The legacy main-site delivery uses the same redirect, timeout and response rules.
 
-**Remaining DNS limit:** the Worker checks DNS, then `fetch` resolves the name again. A destination that changes its DNS in the instant between the two (DNS rebinding) is not detected; Workers cannot pin `fetch` to a checked address. Only admins can register endpoints.
+**DNS rebinding:** the Worker checks DNS, then `fetch` resolves the name again, and Workers cannot pin `fetch` to a checked address. A name that switches to an internal address in between still cannot reach it: Cloudflare refuses Worker requests to private, loopback and link-local ranges (error 1016), and to IP literals (error 1003), on every deployed Worker. Since Stage 5 the Worker also sets the `global_fetch_strictly_public` compatibility flag, so all its requests go over the public internet. What remains possible is a name switching to a *different public* server, which only an admin-registered endpoint could do.
 
 **Check URLs** (admin tab, action `check_integrations`) re-checks every active website's URL and DNS without sending anything, and shows recent failed or stopped deliveries, so endpoints affected by these rules are visible instead of failing quietly.
 
@@ -254,7 +255,7 @@ The URL and its DNS are checked when an integration is created **and again befor
 
 **Local test mode.** `LOCAL_TEST_MODE=true` lets deliveries go to `http://127.0.0.1`/`localhost` for local tests. It is ignored unless `SUPABASE_URL` itself is local. Never set it in production.
 
-**Not covered yet:** disabling open sign-up (an Auth setting; see DEPLOYMENT.md). Stage 5 adds application rate limits. New accounts get the `researcher` role, which sees only what the public sees.
+**Open sign-up** is an Auth dashboard setting; RELEASE_CHECKLIST.md step 17 turns it off. Stage 5 adds application rate limits. New accounts get the `researcher` role, which sees only what the public sees.
 
 ### Stage 4 review fixes
 
@@ -274,7 +275,7 @@ Roll back the Stage 4 Worker and frontend first. Run `supabase/rollback/20261220
 
 ## Story lifecycle, media library and delivery (Stage 5)
 
-Migrations `20261221000001_story_lifecycle.sql`, `20261221000002_media_library.sql` and `20261221000003_rate_limits.sql`.
+Migrations `20261221000001_story_lifecycle.sql`, `20261221000002_media_library.sql`, `20261221000003_rate_limits.sql` and `20261224000001_delivery_compatibility.sql`.
 
 ### Lifecycle
 
@@ -337,6 +338,7 @@ Websites are sent events when a story is **published** or **unpublished**, never
 
 - One queue row per story and website. Publishing again (after an unpublish) reuses the row with a higher `revision`, so a website never receives duplicates of the same version and can ignore older revisions.
 - `story.unpublished` carries the story `id`; the website should hide or delete its copy.
+- **Event format per website** (`website_integrations.event_format`): websites registered before this release are `legacy`. They receive published stories labelled `story.created`, as before, and no unpublish notices (those rows become `SKIPPED`). New websites are `v2`. Admins switch a website in **Admin → Partner websites** (`set_integration_format`, audited). See PARTNER_INTEGRATION.md.
 - Media paths become absolute URLs when `PUBLIC_API_BASE_URL` is set; otherwise they are paths relative to the Worker.
 - Retries: 5 minutes, then doubling up to 6 hours between attempts; after 8 failures the row is `DEAD`. Admin → Check URLs shows waiting, retrying and stopped deliveries for each website.
 - A delivery row is only sent if its story is still published when it is claimed; rows queued under the old behaviour (`story.created`) are never sent.
@@ -356,17 +358,22 @@ Counted per key in PostgreSQL (`rate_limit_hit`, fixed windows). Over the limit 
 
 ### Tests
 
-- `npm test`: 59 unit and route tests (validation, crypto, SSRF rules, OpenAI retries, media sniffing, delivery payloads, CORS, every route's auth and errors).
-- `npm run test:db`: 89 pgTAP assertions (lifecycle rules, consent, scheduling, privacy of drafts, delivery events and revisions, media rules, grants and RLS regressions).
+- `npm test`: 65 unit and route tests (validation, crypto, SSRF rules, OpenAI retries, media sniffing, delivery payloads, CORS, every route's auth and errors).
+- `npm run test:db`: 99 pgTAP assertions (lifecycle rules, consent, scheduling, privacy of drafts, delivery events and revisions, media rules, grants and RLS regressions).
 - `npm run test:e2e`: a full run through the Worker: create, submit, approve, consent, upload, publish, deliver to a mock website, unpublish, scheduled publish, partner API.
+- **Admin → Check AI services** (`check_ai_services`) confirms the OpenAI key and model (`GET /v1/models/<model>`) and the ReliefWeb application name, without generating anything. ReliefWeb only accepts application names it has approved (HTTP 403 otherwise).
+- Partner API: an unknown `category` returns an empty list, as before Stage 5.
 - CI (`.github/workflows/ci.yml`) runs lint, unit tests, build and the Worker bundle, and in a second job the database and end-to-end tests against a local Supabase.
 
 ### Rolling back the Stage 5 database changes
 
 Roll back the Stage 5 Worker and frontend first, then run in this order:
 
-1. `supabase/rollback/20261221000003_down.sql` (rate limits)
-2. `supabase/rollback/20261221000002_down.sql` (media library)
-3. `supabase/rollback/20261221000001_down.sql` (lifecycle)
+1. `supabase/rollback/20261224000001_down.sql` (delivery compatibility)
+2. `supabase/rollback/20261221000003_down.sql` (rate limits)
+3. `supabase/rollback/20261221000002_down.sql` (media library)
+4. `supabase/rollback/20261221000001_down.sql` (lifecycle)
+
+Then mark them as not applied, so they can be applied again later: `npx supabase migration repair --status reverted 20261224000001 20261221000003 20261221000002 20261221000001` (add `--remote` for production). This sequence, including re-applying, was rehearsed locally on production-shaped data with no change to existing rows.
 
 They restore the Stage 4 functions and the old create-time delivery triggers. They **keep** all added columns, widened status checks, review and media history, and queue rows, so no data is lost; `DRAFT` stories and `REMOVED` media stay in the table but the older code ignores them. Run them before any Stage 4 rollback script.
