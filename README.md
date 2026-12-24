@@ -1,103 +1,77 @@
-# GDOF Story Engine API
+# GDOF Story Engine
 
-Cloudflare Worker backend for the GDOF Impact Stories application.
+Impact stories for the Global Development and Opportunity Foundation: a public story site, an editorial workflow for staff, AI-assisted drafting from verified information, and delivery of published stories to partner websites.
 
 ## Architecture
 
-- ReliefWeb API: source research
-- OpenAI Responses API: evidence-grounded draft generation
-- Supabase: stories, website integrations, encrypted credentials and per-website delivery queue
-- GDOF main website: editorial review and publication
+| Part | Where | Role |
+|---|---|---|
+| Frontend | `src/` (React 19, Vite, Tailwind) | Public stories and story pages; staff screens for review, writing, media, administration and users |
+| API | `worker/` (Cloudflare Worker, `wrangler.toml`) | Admin and editor actions, AI generation and captions, media upload and serving, partner API, delivery cron (every 5 minutes) |
+| Database | `supabase/migrations/` (Supabase Postgres, Auth, Storage) | Stories, review history, media, chapters, integrations, delivery queues, rate limits. Every permission is enforced here. |
+| Shared | `shared/categories.js` | The seven programme categories, used by the Worker and the frontend |
 
-Generated stories are always inserted with \`status = PENDING_APPROVAL\`. The Worker never publishes them.
+Stories are never public until an editor approves **and** publishes them. AI only creates drafts (`PENDING_APPROVAL`); hand-written stories start as `DRAFT`.
 
-## 1. Apply the Supabase migration
+## Scripts
 
-Run \`supabase/migrations/202612050001_partner_api_and_webhooks.sql\` and then \`supabase/migrations/202612110001_multi_website_integrations.sql\` in the Supabase SQL Editor after the initial stories schema migration.
+| Command | What it does |
+|---|---|
+| `npm run dev` | Frontend dev server (forwards `/api` to a local Worker on port 8787) |
+| `npm run build` | Production frontend build into `dist/` |
+| `npm run lint` | ESLint over frontend, Worker, shared code, tests and scripts |
+| `npm test` | Unit and Worker route tests (Vitest, no network) |
+| `npm run test:db` | pgTAP database tests against the **local** Supabase in Docker |
+| `npm run test:e2e` | End-to-end test: the Worker running in Node against the local stack, with mock OpenAI and partner servers |
+| `npm run check:worker` | Bundles the Worker without deploying (`wrangler deploy --dry-run`) |
+| `npm run check` | lint + test + build + check:worker |
 
-The existing schema must contain:
-- \`stories(category_slug, generation_mode, title, summary, full_story, media, external_reference_url, status, created_at)\`
-- \`story_delivery_queue(story_id, payload, delivery_status, attempt_count, last_error, main_site_story_id, delivered_at)\`
+`test:db` and `test:e2e` refuse to run against anything but `127.0.0.1`/`localhost`.
 
-The existing trigger should enqueue every inserted story for delivery.
+## Worker configuration
 
-## 2. Configure Cloudflare
+Names only; see `.dev.vars.example`. In production, secrets are set with `wrangler secret put`; never put them in `wrangler.toml` or in `VITE_*` variables.
 
-Install Wrangler if needed:
+| Variable | Required | Purpose |
+|---|---|---|
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | yes | Database and storage access (server-side only) |
+| `OPENAI_API_KEY` | for AI features | Story generation and image caption suggestions |
+| `OPENAI_MODEL` | yes (`wrangler.toml` `[vars]`) | OpenAI model name |
+| `RELIEFWEB_APPNAME` | for research mode | ReliefWeb API application name |
+| `API_KEY_ENCRYPTION_SECRET` | for website integrations | Encrypts stored website delivery keys |
+| `ALLOWED_ORIGIN` | yes, unless same origin | Browser origins allowed on admin and editor routes |
+| `CORS_ORIGIN` | optional (`[vars]`) | Browser origins allowed on public routes (default `*`) |
+| `PUBLIC_API_BASE_URL` | recommended | Public Worker URL, used to turn media paths in delivered stories into absolute URLs |
+| `ADMIN_SECRET` | optional | Shared secret for scripts (`x-admin-secret`); signed-in admins do not need it |
+| `MAIN_SITE_INGEST_URL`, `MAIN_SITE_INGEST_SECRET` | optional | Legacy main-site delivery, only once that endpoint exists |
 
-\`\`\`bash
-npm install --save-dev wrangler
-npx wrangler login
-\`\`\`
+Frontend (`.env.example`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_BASE_URL`.
 
-Set secrets (do not put secret values in wrangler.toml or frontend .env files):
+## Endpoints
 
-\`\`\`bash
-npx wrangler secret put OPENAI_API_KEY
-npx wrangler secret put SUPABASE_URL
-npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
-npx wrangler secret put ADMIN_SECRET
-npx wrangler secret put RELIEFWEB_APPNAME
-npx wrangler secret put API_KEY_ENCRYPTION_SECRET
-\`\`\`
+| Route | Access | Purpose |
+|---|---|---|
+| `GET /api/v1/health` | public | Health and API version |
+| `GET /api/v1/stories` | partner `x-api-key` | Published stories. `limit` (1-50), `offset`, `category`, `featured=true`, `q` (full-text), `include=chapters` (limit ≤ 10) |
+| `GET/HEAD /api/v1/media/:id` | public | An approved photo or video of a published story (supports Range requests); otherwise 404 |
+| `POST /api/v1/manage` | admin | Actions: `generate_now`, `create_key`, `list_keys`, `revoke_key`, `create_integration`, `list_integrations`, `check_integrations`, `revoke_integration`, `queue_published`, `deliver_websites`, `publish_due` (`add_webhook` returns 410) |
+| `POST /api/v1/generate` | admin | Generate a draft from ReliefWeb research |
+| `POST /api/v1/deliver` | admin | Run website (and legacy) deliveries now |
+| `POST /api/v1/media/upload`, `/suggest`, `/preview-url`, `/remove` | editor | Media management |
 
-For local development, create \`.dev.vars\` (never commit it):
+Admin routes accept a signed-in admin's Supabase token (`authorization: Bearer …`) or `x-admin-secret`. Editor routes need an editor or admin token. Unknown routes return 404, wrong methods 405.
 
-\`\`\`dotenv
-OPENAI_API_KEY=...
-SUPABASE_URL=https://YOUR_PROJECT.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=...
-ADMIN_SECRET=...
-RELIEFWEB_APPNAME=...
-API_KEY_ENCRYPTION_SECRET=...
-\`\`\`
-
-Deploy:
-
-\`\`\`bash
-npx wrangler deploy
-\`\`\`
-
-## 3. Endpoints
-
-- \`GET /api/v1/health\`: health check
-- \`GET /api/v1/stories?limit=5\`: published stories; requires partner \`x-api-key\`
-- \`POST /api/v1/manage\`: admin actions \`generate_now\`, \`create_key\`, \`create_integration\`, \`list_integrations\`, \`check_integrations\`, \`revoke_integration\`, \`deliver_websites\`, \`list_keys\`, \`revoke_key\` (\`add_webhook\` is deprecated and returns 410)
-- \`POST /api/v1/generate\`: generate a draft from ReliefWeb research
-- \`POST /api/v1/deliver\`: manually retry pending delivery queue entries
-
-Admin endpoints require \`x-admin-secret\`. Partner API keys are returned once and stored as SHA-256 hashes.
-
-## 4. Test
-
-\`\`\`bash
-curl https://YOUR-WORKER-DOMAIN/api/v1/health
-\`\`\`
-
-Generate a draft:
-
-\`\`\`bash
-curl -X POST https://YOUR-WORKER-DOMAIN/api/v1/manage \\
-  -H "content-type: application/json" \\
-  -H "x-admin-secret: YOUR_ADMIN_SECRET" \\
-  -d '{"action":"generate_now"}'
-\`\`\`
-
-List published stories:
-
-\`\`\`bash
-curl https://YOUR-WORKER-DOMAIN/api/v1/stories?limit=5 \\
-  -H "x-api-key: YOUR_PARTNER_API_KEY"
-\`\`\`
+Production rollout steps are in [DEPLOYMENT.md](DEPLOYMENT.md). The sections below record each stage; where a later stage changed a rule, the earlier section says so.
 
 ## Independent website integrations
 
-1. Apply the multi-website migration above.
-2. Set `API_KEY_ENCRYPTION_SECRET` as a Cloudflare Worker secret before creating integrations. Generate a strong random value (for example, `openssl rand -hex 32`) and keep it private. It encrypts API credentials that Story Engine needs for outbound delivery.
-3. In the Story Engine Admin tab, register each destination website with its name and HTTPS story-ingestion endpoint.
-4. Copy the API key shown once and configure it as a server-side secret on that destination website. Never put it in browser JavaScript or a public frontend variable.
-5. The destination endpoint must accept `POST` JSON with `x-api-key`, `x-gdof-event: story.created`, and `idempotency-key` headers. It should authenticate the key, save the story as pending editorial review, and return a 2xx response such as `{"story_id":"...","status":"PENDING_APPROVAL"}`.
-6. The queue delivers independently to each active website every five minutes. Delivery records are tracked separately. Revoking an integration disables future delivery.
+> **Changed in Stage 5:** websites now receive `story.published` and `story.unpublished` events when stories are published or unpublished, never on creation. See "Publishing and delivery" under Stage 5.
+
+1. Set `API_KEY_ENCRYPTION_SECRET` as a Cloudflare Worker secret before creating integrations. Generate a strong random value (for example, `openssl rand -hex 32`) and keep it private. It encrypts API credentials that Story Engine needs for outbound delivery.
+2. In **Admin → Partner websites**, register each destination website with its name and HTTPS story-ingestion endpoint.
+3. Copy the API key shown once and configure it as a server-side secret on that destination website. Never put it in browser JavaScript or a public frontend variable.
+4. The destination endpoint must accept `POST` JSON with `x-api-key`, `x-gdof-event` and `idempotency-key` headers, authenticate the key, and return 2xx. See the Stage 5 event format below.
+5. The queue delivers independently to each active website every five minutes. Revoking an integration stops future deliveries. **Send all published stories** (`queue_published`) queues every currently published story for one website, for example a newly added one.
 
 ### Delivery statuses and retries
 
@@ -111,40 +85,9 @@ curl https://YOUR-WORKER-DOMAIN/api/v1/stories?limit=5 \\
 
 The Worker claims rows through the `claim_website_deliveries()` database function, which only returns rows for active, non-revoked integrations and locks them so two runs never send the same row.
 
-Example event body:
-
-```json
-{
-  "event": "story.created",
-  "delivery_id": "unique-delivery-id",
-  "story": {
-    "id": "story-id",
-    "title": "Story title",
-    "summary": "Story summary",
-    "full_story": "Full story text",
-    "status": "PENDING_APPROVAL"
-  }
-}
-```
-
-The actual `story` object contains the Story Engine story record, except the internal `source_notes` and `verification_notes` fields, which are never sent to websites. A successful delivery means the destination accepted it for review; it does not mean the destination published it.
+The event format is described under Stage 5, "Publishing and delivery". `source_notes`, `verification_notes`, consent notes and other internal fields are never sent.
 
 The existing `GET /api/v1/stories` endpoint and its read-only partner keys remain separate from website delivery credentials.
-
-## 5. Connect the React admin interface
-
-After deployment, set the Worker base URL in the frontend project's local \`.env.local\` file:
-
-\`\`\`dotenv
-VITE_API_BASE_URL=https://YOUR-WORKER-SUBDOMAIN.workers.dev
-\`\`\`
-
-\`src/App.jsx\` reads this value as \`API_BASE_URL\` and uses it for the admin calls and the API example. When it is empty, requests go to the same origin, and the Vite dev server forwards \`/api\` to the local Worker.
-
-Restart the Vite development server after changing \`.env.local\`. Never put \`OPENAI_API_KEY\`, \`SUPABASE_SERVICE_ROLE_KEY\`, or \`ADMIN_SECRET\` in a \`VITE_*\` variable.
-
-The main GDOF website still needs its own authenticated story-ingestion endpoint before delivery can be enabled. Configure \`MAIN_SITE_INGEST_URL\` and \`MAIN_SITE_INGEST_SECRET\` only after that endpoint is implemented and tested.
-
 
 ## Local development & testing (no production access)
 
@@ -220,7 +163,7 @@ Rules, all enforced inside PostgreSQL (functions and RLS), not only in the UI:
 - Every edit, approval, rejection and publication is recorded in `story_reviews` (actor, action, time, previous and new status, comment). That table is append-only: UPDATE, DELETE and TRUNCATE are refused for every role. A story with review history cannot be deleted.
 - The last admin cannot be demoted or deleted.
 - `source_notes` and `verification_notes` are only visible to editors and admins through `get_review_queue`. They are never in public API responses or website delivery payloads.
-- Reviewing does not change website delivery: websites still receive each new story once, when it is created.
+- ~~Reviewing does not change website delivery.~~ **Changed in Stage 5:** websites receive stories only when they are published.
 
 ### Creating the first admin
 
@@ -242,7 +185,7 @@ Roll back the Stage 2 frontend first, then run `supabase/rollback/20261217000001
 
 Editors add images and optional chapters to a story in the **Review** tab.
 
-**Where images live.** Files are stored in a **private** Supabase Storage bucket, `story-media` (JPEG, PNG or WebP, up to 5 MB), created by the Stage 3 migration. The bucket has **no storage policies**: browsers cannot read or write it. Only the Worker, using the service role, touches the files:
+**Where images live.** Files are stored in a **private** Supabase Storage bucket, `story-media` (JPEG, PNG or WebP, up to 5 MB; Stage 5 adds MP4 and WebM video up to 25 MB), created by the Stage 3 migration. The bucket has **no storage policies**: browsers cannot read or write it. Only the Worker, using the service role, touches the files:
 
 | Route | Who | What it does |
 |---|---|---|
@@ -255,13 +198,13 @@ The editor routes call database functions with the editor's own access token, so
 
 **Rules (enforced in PostgreSQL):**
 
-- Images and chapters can only change while the story is `PENDING_APPROVAL` or `REJECTED`. A change to a `REJECTED` story sends it back to `PENDING_APPROVAL` and is recorded in `story_reviews`.
+- Images and chapters can only change while the story is `PENDING_APPROVAL` or `REJECTED` (Stage 5: also `DRAFT`). A change to a `REJECTED` story sends it back to `PENDING_APPROVAL` and is recorded in `story_reviews`.
 - An image is approved only after an editor has saved a caption **and** alt text. AI suggestions are stored separately and never approve anything. Changing an approved image's text sends it back to `PENDING`.
 - Rejecting an image requires a comment of at least 5 characters.
 - A story cannot be approved or published while any of its chapter images is not approved.
 - Every image action (upload, text edit, AI suggestion, approve, reject) is recorded in the append-only `media_reviews` table.
 - Chapters are optional. If a story has chapters, the public page shows them (with approved images, captions and alt text) instead of `full_story`. `full_story` is unchanged.
-- Partner websites and the partner API do **not** receive images or chapters yet. Website payloads are unchanged.
+- **Changed in Stage 5:** website deliveries include chapters with approved media URLs, and the partner API returns them with `include=chapters`.
 
 **What goes to OpenAI:** an image is sent only when an editor clicks **Suggest caption** for it. Nothing is sent automatically.
 
@@ -311,7 +254,7 @@ The URL and its DNS are checked when an integration is created **and again befor
 
 **Local test mode.** `LOCAL_TEST_MODE=true` lets deliveries go to `http://127.0.0.1`/`localhost` for local tests. It is ignored unless `SUPABASE_URL` itself is local. Never set it in production.
 
-**Not covered yet:** platform rate limiting (Cloudflare bindings or firewall rules) and disabling open sign-up (an Auth setting). New accounts get the `researcher` role, which sees only what the public sees.
+**Not covered yet:** disabling open sign-up (an Auth setting; see DEPLOYMENT.md). Stage 5 adds application rate limits. New accounts get the `researcher` role, which sees only what the public sees.
 
 ### Stage 4 review fixes
 
@@ -328,3 +271,102 @@ Rollback: `supabase/rollback/20261220000001_down.sql` (run before the Stage 4 ro
 ### Rolling back the Stage 4 database changes
 
 Roll back the Stage 4 Worker and frontend first. Run `supabase/rollback/20261220000001_down.sql` (review fixes), then `supabase/rollback/20261219000001_down.sql`; the second refuses to run while the review fixes are still applied. It **preserves the admin audit log**: the table, with all rows, indexes and append-only triggers, moves into the private schema `audit_archive` under a timestamped name (for example `audit_archive.admin_audit_log_20261220_101500123`), which the API cannot reach. Nothing is deleted; repeated rollbacks create separate archives. It also makes `partner_webhooks` writable again (its rows were never changed). Then remove the two migration files. Run these before any Stage 3, 2 or 1 rollback script.
+
+## Story lifecycle, media library and delivery (Stage 5)
+
+Migrations `20261221000001_story_lifecycle.sql`, `20261221000002_media_library.sql` and `20261221000003_rate_limits.sql`.
+
+### Lifecycle
+
+```
+DRAFT --submit--> PENDING_APPROVAL --approve--> APPROVED --publish (now or scheduled)--> PUBLISHED
+                        |   ^                       |                                        |
+                        |   +------edit-------------+--reject--> REJECTED --edit--> PENDING   |
+                        +--reject--> REJECTED                                                 |
+PUBLISHED --unpublish (comment required)--> APPROVED <----------------------------------------+
+```
+
+- **Write** (`#/new`): editors write a story by hand; it is saved as `DRAFT` (or submitted straight to review). Drafts are visible to editors only.
+- **AI generation** (Admin → Story Generation Studio) creates `PENDING_APPROVAL` drafts from either a factual brief, source material and optional testimonies, or ReliefWeb research. The model is instructed to use only the information supplied: no invented people, names, quotes, numbers, dates or outcomes. Testimonies are quoted verbatim only when the admin confirms that the people quoted consented (`testimony_consent`); otherwise they are summarised without names. Generation retries temporary OpenAI failures (rate limits, 5xx, timeouts) with backoff and returns a clear error if it still fails.
+- **Consent.** A story cannot be approved, scheduled or published until an editor records how consent was obtained (`set_story_consent`, at least 10 characters). Withdrawing consent from a published or scheduled story unpublishes it at once. Consent notes are internal and never public or delivered. Stories that were already published before this migration are not unpublished; record their consent from the Published tab.
+- **Scheduling.** An approved story can be given a future publication time (`schedule_story`). The cron publishes due stories every 5 minutes (`publish_due_stories`), so a story goes live within 5 minutes of its time, and only if it is still approved, still has consent and its media is still approved. Clearing the time cancels the schedule.
+- **Featured.** Editors can feature a published story; featured stories lead the public page and can be requested with `featured=true`.
+- **Unpublish** returns a story to `APPROVED` (comment required) and removes it from the public site at once.
+- **History.** Every create, edit, submit, approve, reject, publish, unpublish, schedule, feature and consent action is recorded in the append-only `story_reviews`.
+
+All of this is enforced in PostgreSQL functions (`create_story_draft`, `update_story_draft`, `submit_story`, `review_story`, `schedule_story`, `set_story_featured`, `set_story_consent`); the frontend only shows what the database allows.
+
+### Public site
+
+- `#/`: featured stories, full-text search (`search_public_stories`, English stemming, `websearch` syntax), category filters, paging.
+- `#/story/:id`: one story (`get_public_story`) with chapters, approved photos and videos, captions, a link to its source if it is a normal web link, and up to three related stories (`get_related_stories`, same category first).
+- Only `PUBLISHED` stories are returned by any public function or the partner API. Drafts, pending, approved-but-unpublished and rejected stories return nothing, also by direct link.
+
+### Media
+
+- Images: JPEG, PNG or WebP up to 5 MB. Video: MP4 or WebM up to 25 MB. The type is detected from the file's bytes, not its name or the browser's claim. At most 40 files per story.
+- Editors upload several files at once, preview them (signed links that expire after 5 minutes), caption them, approve or reject them, **replace** a file (the new file keeps the caption, takes over its chapter placements, and must be approved again) and **remove** a file (soft delete: status `REMOVED`, taken out of chapters, the stored object is deleted; history is kept).
+- Every photo or video needs a caption and a text description before approval. AI caption suggestions are available for images only, and are suggestions until an editor saves them.
+- **Media library** (`#/media`): every file across stories, filterable by status, type and text.
+- Public files are served by `GET /api/v1/media/:id` only when the file is approved and its story published, with Range support for video, `x-content-type-options: nosniff` and a restrictive content security policy.
+
+### Publishing and delivery
+
+Websites are sent events when a story is **published** or **unpublished**, never when it is created or edited:
+
+| Header | Value |
+|---|---|
+| `x-api-key` | the website's key |
+| `x-gdof-event` | `story.published` or `story.unpublished` |
+| `idempotency-key` | `<delivery id>:<revision>`; the same value is sent on every retry of one event |
+
+```json
+{
+  "event": "story.published",
+  "delivery_id": "…",
+  "revision": 2,
+  "story": {
+    "id": "…", "category_slug": "education-bursaries", "title": "…", "summary": "…",
+    "full_story": "…", "external_reference_url": "https://…", "status": "PUBLISHED",
+    "is_featured": false, "published_at": "…", "created_at": "…", "updated_at": "…",
+    "cover_image_path": "https://WORKER/api/v1/media/…",
+    "chapters": [{ "chapter_number": 1, "heading": "…", "body": "…", "media_path": "https://WORKER/api/v1/media/…", "media_type": "image/jpeg", "caption": "…", "alt_text": "…" }]
+  }
+}
+```
+
+- One queue row per story and website. Publishing again (after an unpublish) reuses the row with a higher `revision`, so a website never receives duplicates of the same version and can ignore older revisions.
+- `story.unpublished` carries the story `id`; the website should hide or delete its copy.
+- Media paths become absolute URLs when `PUBLIC_API_BASE_URL` is set; otherwise they are paths relative to the Worker.
+- Retries: 5 minutes, then doubling up to 6 hours between attempts; after 8 failures the row is `DEAD`. Admin → Check URLs shows waiting, retrying and stopped deliveries for each website.
+- A delivery row is only sent if its story is still published when it is claimed; rows queued under the old behaviour (`story.created`) are never sent.
+- **One-time effect of the migration:** existing queue rows whose story is currently published are turned into `story.published` events and sent once by the next delivery run, even if the website already received that story as `story.created`.
+
+### Rate limits
+
+Counted per key in PostgreSQL (`rate_limit_hit`, fixed windows). Over the limit returns 429 with `retry-after`. If the counter cannot be reached the request is allowed and the failure is logged.
+
+| Bucket | Limit |
+|---|---|
+| Partner API, per key | 120 per minute |
+| Public media, per client IP | 600 per minute |
+| AI caption suggestions, per editor | 20 per 10 minutes |
+| Media uploads, per editor | 60 per 10 minutes |
+| Story generation, per admin | 30 per hour |
+
+### Tests
+
+- `npm test`: 59 unit and route tests (validation, crypto, SSRF rules, OpenAI retries, media sniffing, delivery payloads, CORS, every route's auth and errors).
+- `npm run test:db`: 89 pgTAP assertions (lifecycle rules, consent, scheduling, privacy of drafts, delivery events and revisions, media rules, grants and RLS regressions).
+- `npm run test:e2e`: a full run through the Worker: create, submit, approve, consent, upload, publish, deliver to a mock website, unpublish, scheduled publish, partner API.
+- CI (`.github/workflows/ci.yml`) runs lint, unit tests, build and the Worker bundle, and in a second job the database and end-to-end tests against a local Supabase.
+
+### Rolling back the Stage 5 database changes
+
+Roll back the Stage 5 Worker and frontend first, then run in this order:
+
+1. `supabase/rollback/20261221000003_down.sql` (rate limits)
+2. `supabase/rollback/20261221000002_down.sql` (media library)
+3. `supabase/rollback/20261221000001_down.sql` (lifecycle)
+
+They restore the Stage 4 functions and the old create-time delivery triggers. They **keep** all added columns, widened status checks, review and media history, and queue rows, so no data is lost; `DRAFT` stories and `REMOVED` media stay in the table but the older code ignores them. Run them before any Stage 4 rollback script.

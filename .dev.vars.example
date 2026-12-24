@@ -8,7 +8,8 @@ SUPABASE_SERVICE_ROLE_KEY=
 # OpenAI key used for story generation
 OPENAI_API_KEY=
 
-# Shared secret for /api/v1/manage, /api/v1/generate and /api/v1/deliver (x-admin-secret)
+# Optional shared secret for scripts calling admin routes (x-admin-secret).
+# Signed-in admins use their Supabase session instead.
 ADMIN_SECRET=
 
 # ReliefWeb application name used for research
@@ -16,6 +17,10 @@ RELIEFWEB_APPNAME=
 
 # Encrypts stored website integration API keys (e.g. `openssl rand -hex 32`)
 API_KEY_ENCRYPTION_SECRET=
+
+# Public URL of this Worker (e.g. https://api.example.org). Media paths in
+# delivered stories become absolute URLs on this base. Recommended.
+PUBLIC_API_BASE_URL=
 
 # Optional: legacy main-site delivery (POST /api/v1/deliver)
 MAIN_SITE_INGEST_URL=
