@@ -85,6 +85,7 @@ function GenerationStudio() {
           The AI writes only from what you supply. It is told never to invent people, quotes, figures or outcomes. Every draft goes to editorial review.
         </p>
       </div>
+      <ServiceCheck />
       <Field label="Method" htmlFor="gen-mode">
         <select id="gen-mode" value={mode} onChange={(e) => setMode(e.target.value)} className={inputClass}>
           <option value="manual">From my information and testimonies</option>
@@ -128,6 +129,26 @@ function GenerationStudio() {
         </Notice>
       )}
     </Card>
+  );
+}
+
+function ServiceCheck() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  async function check() {
+    setBusy(true); setError(''); setResult(null);
+    try { setResult(await adminRequest('check_ai_services')); } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  const line = (label, item) => (
+    <li className={item.ok ? 'text-emerald-800' : 'text-red-700'}>{item.ok ? '✓' : '✗'} {label}: {item.message}</li>
+  );
+  return (
+    <div className="text-xs space-y-2">
+      <Button variant="outline" className="text-xs" busy={busy} onClick={check}>Check AI services</Button>
+      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {result && <ul role="status" className="space-y-1">{line('OpenAI', result.openai)}{line('ReliefWeb research', result.reliefweb)}</ul>}
+    </div>
   );
 }
 
@@ -207,6 +228,11 @@ function Websites({ onCopy }) {
             <div className="flex justify-between gap-2"><strong>{site.site_name}</strong><span className={active ? 'text-emerald-700' : 'text-red-600'}>{active ? 'Active' : 'Revoked'}</span></div>
             <p className="text-slate-500 break-all">{site.endpoint_url}</p>
             <p className="text-slate-400">Key prefix: {site.api_key_prefix}</p>
+            <p className="text-slate-600">
+              Event format: {site.event_format === 'legacy'
+                ? <><strong>legacy</strong> (published stories arrive as story.created; unpublish notices are not sent)</>
+                : <><strong>v2</strong> (story.published and story.unpublished)</>}
+            </p>
             {status && (
               <p className={status.url_ok && !status.failed && !status.dead ? 'text-emerald-800' : 'text-red-700'}>
                 {status.url_ok ? 'URL check passed.' : `URL refused: ${status.problem}`} {status.pending} waiting, {status.failed} retrying, {status.dead} stopped.
@@ -218,6 +244,16 @@ function Websites({ onCopy }) {
                 <Button variant="ghost" className="!px-0 text-xs" busy={busy === 'queue-' + site.id}
                   onClick={() => run('queue-' + site.id, () => adminRequest('queue_published', { integration_id: site.id }), (d) => d.message)}>
                   <Send size={12} aria-hidden="true" /> Send all published stories
+                </Button>
+                <Button variant="ghost" className="!px-0 text-xs" busy={busy === 'format-' + site.id}
+                  onClick={() => {
+                    const next = site.event_format === 'legacy' ? 'v2' : 'legacy';
+                    const prompt = next === 'v2'
+                      ? `Switch ${site.site_name} to v2 events? Only do this once the website handles story.published and story.unpublished.`
+                      : `Switch ${site.site_name} back to the legacy story.created event?`;
+                    if (window.confirm(prompt)) run('format-' + site.id, () => adminRequest('set_integration_format', { integration_id: site.id, event_format: next }), `Switched to ${next}.`).then(load);
+                  }}>
+                  {site.event_format === 'legacy' ? 'Switch to v2 events' : 'Switch to legacy events'}
                 </Button>
                 <Button variant="ghost" className="!px-0 text-xs text-red-700" busy={busy === 'revoke-' + site.id}
                   onClick={() => { if (window.confirm(`Revoke ${site.site_name}? Deliveries stop immediately.`)) run('revoke-' + site.id, () => adminRequest('revoke_integration', { integration_id: site.id }), 'Website revoked.').then(load); }}>

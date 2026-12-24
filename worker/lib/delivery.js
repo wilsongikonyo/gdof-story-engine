@@ -43,6 +43,18 @@ function failurePatch(attempts, error) {
   };
 }
 
+// What a website receives for one queue row, by its event format.
+// 'legacy' websites (registered before Stage 5) keep the original event name
+// for published stories and cannot receive unpublish notices.
+export function websiteMessage(item, format) {
+  const event = item.event_type || 'story.published';
+  if (format !== 'legacy') return { event };
+  if (event === 'story.unpublished') {
+    return { event, skip: 'Not sent: this website uses the legacy event format, which has no unpublish event. Switch it to v2 once it supports story.unpublished.' };
+  }
+  return { event: 'story.created' };
+}
+
 // Partner websites. The database claims due rows (published stories or
 // unpublish notices, active integrations only), marks them SENDING and
 // increments attempt_count (see claim_website_deliveries).
@@ -54,13 +66,19 @@ export async function deliverWebsiteStories(env, limit = 10) {
   const results = [];
   for (const item of claimed || []) {
     const integrations = await supabaseRequest(env,
-      'website_integrations?select=id,site_name,endpoint_url,api_key_encrypted&id=eq.' + item.integration_id + '&is_active=eq.true&revoked_at=is.null&limit=1');
+      'website_integrations?select=id,site_name,endpoint_url,api_key_encrypted,event_format&id=eq.' + item.integration_id + '&is_active=eq.true&revoked_at=is.null&limit=1');
     const integration = integrations?.[0];
     if (!integration) {
       await markRow(env, 'website_delivery_queue', item.id, { delivery_status: 'FAILED', locked_at: null, last_error: 'Integration inactive.' });
       continue;
     }
-    const event = item.event_type || 'story.published';
+    const message = websiteMessage(item, integration.event_format);
+    const event = message.event;
+    if (message.skip) {
+      await markRow(env, 'website_delivery_queue', item.id, { delivery_status: 'SKIPPED', locked_at: null, last_error: message.skip });
+      results.push({ delivery_id: item.id, website: integration.site_name, event, status: 'SKIPPED' });
+      continue;
+    }
     try {
       // URL rules and DNS are re-checked before every delivery.
       await checkOutboundTarget(integration.endpoint_url, env);

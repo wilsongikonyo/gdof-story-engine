@@ -73,6 +73,18 @@ describe('/api/v1/manage', () => {
     expect(bad.status).toBe(400);
   });
 
+  it('switches a website event format through the audited database function', async () => {
+    let args;
+    installFetch({ rpc: { admin_session_status: () => 'ok', admin_set_integration_format: (b) => { args = b; return { id: args.p_id, event_format: 'v2', changed: true }; } } });
+    const id = '66666666-6666-4666-8666-666666666666';
+    const ok = await call(request('/api/v1/manage', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: { action: 'set_integration_format', integration_id: id, event_format: 'v2' } }));
+    expect(ok.status).toBe(200);
+    expect(args).toMatchObject({ p_id: id, p_format: 'v2' });
+    expect(args.p_actor).toBeTruthy();
+    const bad = await call(request('/api/v1/manage', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: { action: 'set_integration_format', integration_id: id, event_format: 'v3' } }));
+    expect(bad.status).toBe(400);
+  });
+
   it('returns 400 (not 500) for integration URL rule violations', async () => {
     installFetch({ rpc: { admin_session_status: () => 'ok' } });
     const res = await call(request('/api/v1/manage', {
@@ -129,6 +141,34 @@ describe('/api/v1/manage', () => {
     expect((await res.json()).error).toMatch(/OPENAI_API_KEY/);
   });
 
+  it('explains an unapproved ReliefWeb application name', async () => {
+    installFetch({
+      rpc: { admin_session_status: () => 'ok' },
+      other: (c) => (c.url.includes('reliefweb') ? jsonResponse({ error: 'forbidden' }, 403) : undefined),
+    });
+    const res = await call(request('/api/v1/manage', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: { action: 'generate_now', generation_mode: 'ai' } }));
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toMatch(/RELIEFWEB_APPNAME/);
+  });
+
+  it('checks the AI services without exposing secrets', async () => {
+    installFetch({
+      rpc: { admin_session_status: () => 'ok' },
+      other: (c) => {
+        if (c.url.includes('/models/')) return new Response('{}', { status: 404 });
+        if (c.url.includes('reliefweb')) return jsonResponse({ data: [] });
+        return undefined;
+      },
+    });
+    const res = await call(request('/api/v1/manage', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: { action: 'check_ai_services' } }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.openai.ok).toBe(false);
+    expect(body.openai.message).toMatch(/not available/);
+    expect(body.reliefweb.ok).toBe(true);
+    expect(JSON.stringify(body)).not.toContain(env.OPENAI_API_KEY);
+  });
+
   it('refuses bad reference URLs before calling the AI service', async () => {
     const calls = installFetch({ rpc: { admin_session_status: () => 'ok', rate_limit_hit: () => true } });
     const res = await call(request('/api/v1/manage', {
@@ -175,9 +215,13 @@ describe('/api/v1/stories (partner API)', () => {
     expect(res.headers.get('retry-after')).toBe('60');
   });
 
-  it('rejects unknown categories', async () => {
-    installFetch({ rpc: { rate_limit_hit: () => true }, rest: (c) => (c.url.includes('/api_keys?') ? [{ id: 'k', client_name: 'P' }] : []) });
-    expect((await call(request('/api/v1/stories?category=x%26status%3Deq.DRAFT', { headers: { 'x-api-key': 'k' } }))).status).toBe(400);
+  it('returns no stories for unknown categories without querying them (backward compatible)', async () => {
+    const urls = [];
+    installFetch({ rpc: { rate_limit_hit: () => true }, rest: (c) => { urls.push(c.url); return c.url.includes('/api_keys?') ? [{ id: 'k', client_name: 'P' }] : [{ id: 'leak' }]; } });
+    const res = await call(request('/api/v1/stories?category=x%26status%3Deq.DRAFT', { headers: { 'x-api-key': 'k' } }));
+    expect(res.status).toBe(200);
+    expect((await res.json()).stories).toEqual([]);
+    expect(urls.some((u) => u.includes('/stories?'))).toBe(false);
   });
 });
 
@@ -315,7 +359,7 @@ describe('media routes', () => {
 describe('scheduled delivery', () => {
   const ITEM = { id: '55555555-5555-4555-8555-555555555555', story_id: STORY_ID, integration_id: '66666666-6666-4666-8666-666666666666', payload: { id: STORY_ID, title: 'T', cover_image_path: '/api/v1/media/' + MEDIA_ID, chapters: [] }, attempt_count: 1, event_type: 'story.published', revision: 2 };
 
-  async function setup(partnerResponse, attempt = 1) {
+  async function setup(partnerResponse, attempt = 1, { format = 'v2', item = ITEM } = {}) {
     const encrypted = await encryptApiKey(env, 'partner-secret-key');
     const patches = [];
     let partnerCall;
@@ -323,10 +367,10 @@ describe('scheduled delivery', () => {
     installFetch({
       rpc: {
         publish_due_stories: () => { order.push('publish'); return []; },
-        claim_website_deliveries: () => { order.push('claim'); return [{ ...ITEM, attempt_count: attempt }]; },
+        claim_website_deliveries: () => { order.push('claim'); return [{ ...item, attempt_count: attempt }]; },
       },
       rest: (c) => {
-        if (c.url.includes('/website_integrations?')) return [{ id: ITEM.integration_id, site_name: 'Partner', endpoint_url: 'http://127.0.0.1:9/ingest', api_key_encrypted: encrypted }];
+        if (c.url.includes('/website_integrations?')) return [{ id: ITEM.integration_id, site_name: 'Partner', endpoint_url: 'http://127.0.0.1:9/ingest', api_key_encrypted: encrypted, event_format: format }];
         if (c.method === 'PATCH') { patches.push(c.json()); return new Response(null, { status: 204 }); }
         return undefined;
       },
@@ -352,6 +396,29 @@ describe('scheduled delivery', () => {
     expect(patches[0].delivery_status).toBe('FAILED');
     expect(patches[0].last_error).toBe('Destination responded 500.');
     expect(new Date(patches[0].next_attempt_at).getTime()).toBeGreaterThan(Date.now() + 4 * 60 * 1000);
+  });
+
+  it('labels published stories story.created for legacy-format websites', async () => {
+    const { patches, partnerCall } = await setup(() => jsonResponse({ id: 'remote-2' }), 1, { format: 'legacy' });
+    expect(partnerCall.headers.get('x-gdof-event')).toBe('story.created');
+    expect(partnerCall.json().event).toBe('story.created');
+    expect(partnerCall.json().story.title).toBe('T');
+    expect(partnerCall.headers.get('idempotency-key')).toBe(ITEM.id + ':2');
+    expect(patches[0]).toMatchObject({ delivery_status: 'DELIVERED' });
+  });
+
+  it('skips unpublish notices for legacy-format websites without calling them', async () => {
+    const item = { ...ITEM, event_type: 'story.unpublished', payload: { id: STORY_ID, status: 'APPROVED' } };
+    const { patches, partnerCall } = await setup(() => jsonResponse({}), 1, { format: 'legacy', item });
+    expect(partnerCall).toBeUndefined();
+    expect(patches[0].delivery_status).toBe('SKIPPED');
+    expect(patches[0].last_error).toMatch(/legacy event format/);
+  });
+
+  it('sends unpublish notices to v2 websites', async () => {
+    const item = { ...ITEM, event_type: 'story.unpublished', payload: { id: STORY_ID, status: 'APPROVED' } };
+    const { partnerCall } = await setup(() => jsonResponse({}), 1, { item });
+    expect(partnerCall.headers.get('x-gdof-event')).toBe('story.unpublished');
   });
 
   it('marks the last attempt DEAD and does not follow redirects', async () => {

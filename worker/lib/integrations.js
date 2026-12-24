@@ -30,12 +30,23 @@ export async function createWebsiteIntegration(env, siteName, endpointUrl, actor
 
 export async function listWebsiteIntegrations(env) {
   return await supabaseRequest(env,
-    'website_integrations?select=id,site_name,endpoint_url,api_key_prefix,is_active,created_at,revoked_at&order=created_at.desc');
+    'website_integrations?select=id,site_name,endpoint_url,api_key_prefix,is_active,event_format,created_at,revoked_at&order=created_at.desc');
 }
 
 export async function revokeWebsiteIntegration(env, id, actor) {
   if (!id || !UUID_RE.test(String(id))) throw new HttpError(400, 'A valid integration ID is required.');
   return await serviceRpc(env, 'admin_revoke_integration', { p_id: id, p_actor: actor });
+}
+
+// 'legacy': published stories are labelled story.created (the original
+// event) and unpublish notices are skipped. 'v2': story.published and
+// story.unpublished.
+export const EVENT_FORMATS = ['legacy', 'v2'];
+
+export async function setIntegrationFormat(env, id, format, actor) {
+  if (!id || !UUID_RE.test(String(id))) throw new HttpError(400, 'A valid integration ID is required.');
+  if (!EVENT_FORMATS.includes(format)) throw new HttpError(400, 'event_format must be legacy or v2.');
+  return await serviceRpc(env, 'admin_set_integration_format', { p_id: id, p_format: format, p_actor: actor });
 }
 
 export async function queuePublishedStories(env, id, actor) {
@@ -47,7 +58,7 @@ export async function queuePublishedStories(env, id, actor) {
 // anything, and reports recent failed or dead deliveries plus pending ones.
 export async function checkIntegrations(env) {
   const integrations = await supabaseRequest(env,
-    'website_integrations?select=id,site_name,endpoint_url&is_active=eq.true&revoked_at=is.null&order=created_at.desc');
+    'website_integrations?select=id,site_name,endpoint_url,event_format&is_active=eq.true&revoked_at=is.null&order=created_at.desc');
   const rows = await supabaseRequest(env,
     'website_delivery_queue?select=integration_id,delivery_status,event_type,last_error&delivery_status=in.(PENDING,FAILED,DEAD)&order=next_attempt_at.desc&limit=2000');
   const results = [];
@@ -60,6 +71,7 @@ export async function checkIntegrations(env) {
       id: integration.id,
       site_name: integration.site_name,
       endpoint_url: integration.endpoint_url,
+      event_format: integration.event_format,
       url_ok: urlOk,
       problem,
       pending: mine.filter((row) => row.delivery_status === 'PENDING' && row.event_type !== 'story.created').length,

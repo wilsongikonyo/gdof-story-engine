@@ -1,6 +1,6 @@
 import { CATEGORIES, CATEGORY_SLUGS } from '../../shared/categories.js';
 import { HttpError, requiredEnv, text } from './http.js';
-import { createResponse, parseJsonOutput } from './openai.js';
+import { DEFAULT_MODEL, createResponse, parseJsonOutput } from './openai.js';
 import { supabaseRequest } from './supabase.js';
 
 const STORY_FIELDS = {
@@ -77,6 +77,10 @@ export async function getResearch(env, queryText) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     console.warn('ReliefWeb responded', response.status);
+    if (response.status === 403 || response.status === 400) {
+      // ReliefWeb only accepts application names it has approved.
+      throw new HttpError(503, 'ReliefWeb refused this application name (RELIEFWEB_APPNAME). It must be approved by ReliefWeb (https://apidoc.reliefweb.int/). Until then, use a manual brief.');
+    }
     throw new HttpError(503, 'The ReliefWeb research service is unavailable (' + response.status + '). Try again later or use a manual brief.');
   }
   return (data.data || []).map((item) => {
@@ -215,4 +219,46 @@ export async function generateStory(env, input = {}) {
     verification_notes: storyRecord.verification_notes || null,
     source_notes: storyRecord.source_notes || null,
   };
+}
+
+// Admin "Check AI services": confirms the OpenAI key and model and the
+// ReliefWeb application name without generating anything. Never returns
+// secret values.
+export async function checkAiServices(env) {
+  const model = env.OPENAI_MODEL || DEFAULT_MODEL;
+  const result = { openai: { model, ok: false, message: '' }, reliefweb: { ok: false, message: '' } };
+
+  if (!env.OPENAI_API_KEY) {
+    result.openai.message = 'OPENAI_API_KEY is not set on the Worker.';
+  } else {
+    try {
+      const base = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+      const response = await fetch(base + '/models/' + encodeURIComponent(model), {
+        headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY }, signal: AbortSignal.timeout(15000),
+      });
+      await response.body?.cancel().catch(() => {});
+      if (response.ok) { result.openai.ok = true; result.openai.message = 'Key accepted and model ' + model + ' is available.'; }
+      else if (response.status === 401 || response.status === 403) result.openai.message = 'OpenAI refused the key (' + response.status + '). Check OPENAI_API_KEY.';
+      else if (response.status === 404) result.openai.message = 'The model ' + model + ' is not available to this OpenAI account. Change OPENAI_MODEL in wrangler.toml.';
+      else result.openai.message = 'OpenAI responded ' + response.status + '. Try again later.';
+    } catch {
+      result.openai.message = 'OpenAI did not respond.';
+    }
+  }
+
+  if (!env.RELIEFWEB_APPNAME) {
+    result.reliefweb.message = 'RELIEFWEB_APPNAME is not set. Research mode is unavailable; manual briefs still work.';
+  } else {
+    try {
+      const base = (env.RELIEFWEB_BASE_URL || 'https://api.reliefweb.int').replace(/\/$/, '');
+      const response = await fetch(base + '/v2/reports?limit=1&appname=' + encodeURIComponent(env.RELIEFWEB_APPNAME), { signal: AbortSignal.timeout(15000) });
+      await response.body?.cancel().catch(() => {});
+      if (response.ok) { result.reliefweb.ok = true; result.reliefweb.message = 'Application name accepted.'; }
+      else if (response.status === 403 || response.status === 400) result.reliefweb.message = 'ReliefWeb refused the application name (' + response.status + '). It must be approved by ReliefWeb.';
+      else result.reliefweb.message = 'ReliefWeb responded ' + response.status + '.';
+    } catch {
+      result.reliefweb.message = 'ReliefWeb did not respond.';
+    }
+  }
+  return result;
 }

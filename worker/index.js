@@ -5,14 +5,14 @@ import { HttpError, clientIp, errorResponse, json, readJson } from './lib/http.j
 import { corsHeaders, withCors } from './lib/cors.js';
 import { authenticateAdmin, recordAdminAction } from './lib/auth.js';
 import { enforceRateLimit } from './lib/ratelimit.js';
-import { generateStory } from './lib/stories.js';
+import { checkAiServices, generateStory } from './lib/stories.js';
 import {
   assertLegacyConfigured, deliverLegacy, deliverWebsiteStories, deliverySummary,
   publishDueStories, runScheduledWork,
 } from './lib/delivery.js';
 import {
   checkIntegrations, createPartnerKey, createWebsiteIntegration, listPartnerKeys,
-  listWebsiteIntegrations, queuePublishedStories, revokePartnerKey, revokeWebsiteIntegration,
+  listWebsiteIntegrations, queuePublishedStories, revokePartnerKey, setIntegrationFormat, revokeWebsiteIntegration,
 } from './lib/integrations.js';
 import { listPublishedStories } from './lib/partnerApi.js';
 import {
@@ -45,6 +45,11 @@ const MANAGE_ACTIONS = {
   revoke_integration: async ({ env, body, actor }) => json({
     message: 'Website integration revoked.',
     integration: await revokeWebsiteIntegration(env, body.integration_id, actor),
+  }),
+  check_ai_services: async ({ env }) => json(await checkAiServices(env)),
+  set_integration_format: async ({ env, body, actor }) => json({
+    message: 'Event format updated.',
+    integration: await setIntegrationFormat(env, body.integration_id, body.event_format, actor),
   }),
   queue_published: async ({ env, body, actor }) => {
     const queued = await queuePublishedStories(env, body.integration_id, actor);

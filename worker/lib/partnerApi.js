@@ -26,8 +26,12 @@ export async function listPublishedStories(request, env) {
   const query = (url.searchParams.get('q') || '').trim().slice(0, 200);
   const withChapters = url.searchParams.get('include') === 'chapters';
 
-  if (category && !CATEGORY_SLUGS.includes(category)) throw new HttpError(400, 'Unknown category.');
   if (withChapters && limit > 10) throw new HttpError(400, 'include=chapters allows at most limit=10.');
+  // An unknown category matches nothing (as before Stage 5); it is never
+  // passed to the database.
+  if (category && !CATEGORY_SLUGS.includes(category)) {
+    return json({ client: keys[0].client_name, count: 0, offset, stories: [] });
+  }
 
   const params = new URLSearchParams({
     select: PUBLIC_COLUMNS,
