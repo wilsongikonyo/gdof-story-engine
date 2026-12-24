@@ -1,6 +1,7 @@
 name = "gdof-story-engine-api"
 main = "worker/index.js"
 compatibility_date = "2026-12-05"
+compatibility_flags = ["global_fetch_strictly_public"]
 
 [vars]
 OPENAI_MODEL = "gpt-6.2-sol"
@@ -8,3 +9,9 @@ CORS_ORIGIN = "*"
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+# The website (npm run build -> dist/) is served by this same Worker, so the
+# site and the API share one address. Requests that match no file (all /api/*
+# routes) go to worker/index.js. Run `npm run build` before `wrangler deploy`.
+[assets]
+directory = "./dist"

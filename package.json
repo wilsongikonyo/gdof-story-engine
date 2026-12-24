@@ -12,7 +12,8 @@
     "test:db": "node scripts/test-db.mjs",
     "test:e2e": "node scripts/test-e2e.mjs",
     "check:worker": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
-    "check": "npm run lint && npm test && npm run build && npm run check:worker"
+    "check": "npm run lint && npm test && npm run build && npm run check:worker",
+    "deploy": "npm run check && wrangler deploy"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.0",
