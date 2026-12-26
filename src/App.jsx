@@ -28,6 +28,10 @@ const NAV = [
   { name: 'users', href: '#/users', label: 'Users', icon: UserCog, show: (a) => a.isAdmin },
 ];
 const EDITOR_PAGES = ['review', 'new', 'media'];
+// VITE_PUBLIC_SITE_ONLY="true" builds a public-only site: no staff sign-in or
+// staff screens (used for the preview deployment).
+const PUBLIC_SITE_ONLY = import.meta.env.VITE_PUBLIC_SITE_ONLY === 'true';
+const STAFF_PAGES = ['signin', 'review', 'new', 'media', 'admin', 'users'];
 const ADMIN_PAGES = ['admin', 'users'];
 
 export default function App() {
@@ -49,6 +53,9 @@ export default function App() {
   const items = NAV.filter((item) => item.show(auth));
 
   function page() {
+    if (PUBLIC_SITE_ONLY && STAFF_PAGES.includes(route.name)) {
+      return <Notice kind="info">Staff tools are not available on this site.</Notice>;
+    }
     const needsEditor = EDITOR_PAGES.includes(route.name);
     const needsAdmin = ADMIN_PAGES.includes(route.name);
     if ((needsEditor || needsAdmin) && (!auth.ready || (auth.user && !auth.roleReady))) return <Spinner />;
@@ -107,7 +114,7 @@ export default function App() {
                 </a>
               );
             })}
-            {supabase && (auth.user ? (
+            {supabase && !PUBLIC_SITE_ONLY && (auth.user ? (
               <button type="button" onClick={() => signOut().then(() => navigate('/'))} title={auth.user.email} className={linkClass(false)}>
                 <LogOut size={16} aria-hidden="true" /> Sign out
               </button>

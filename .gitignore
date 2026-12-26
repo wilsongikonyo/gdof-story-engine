@@ -3,6 +3,7 @@ dist/
 .env
 .env.*
 !.env.example
+!.env.public-preview
 .DS_Store
 *.log
 

@@ -21,6 +21,12 @@ import {
 
 export const API_VERSION = '1.1.0';
 
+// PUBLIC_SITE_ONLY="true" (set by wrangler.preview.toml) turns this Worker into
+// a read-only public preview: no admin, editor, generation, media-changing or
+// delivery routes, and the scheduled handler does nothing. Only GET/HEAD API
+// requests (health, public media, partner reads) are answered.
+export const isPublicSiteOnly = (env) => env?.PUBLIC_SITE_ONLY === 'true';
+
 async function runGenerate(env, request, actor, body) {
   await enforceRateLimit(env, 'generate', actor.actor_id || clientIp(request));
   const result = await generateStory(env, body);
@@ -94,7 +100,10 @@ async function handleDeliver(request, env) {
 }
 
 const ROUTES = [
-  ['GET', '/api/v1/health', () => json({ ok: true, service: 'GDOF Story Engine API', version: API_VERSION })],
+  ['GET', '/api/v1/health', (_request, env) => json({
+    ok: true, service: 'GDOF Story Engine API', version: API_VERSION,
+    ...(isPublicSiteOnly(env) ? { mode: 'public-site-only' } : {}),
+  })],
   ['GET', '/api/v1/stories', listPublishedStories],
   ['POST', '/api/v1/manage', handleManage],
   ['POST', '/api/v1/generate', handleGenerate],
@@ -107,6 +116,9 @@ const ROUTES = [
 
 export async function route(request, env, ctx) {
   const url = new URL(request.url);
+  if (isPublicSiteOnly(env) && request.method !== 'GET' && request.method !== 'HEAD') {
+    return json({ error: 'This is a read-only public preview. Staff and delivery features are switched off here.' }, 503);
+  }
   const match = ROUTES.find(([method, path]) => method === request.method && path === url.pathname);
   if (match) return match[2](request, env, ctx);
   if (url.pathname.startsWith('/api/v1/media/') && (request.method === 'GET' || request.method === 'HEAD')) {
@@ -130,6 +142,7 @@ export default {
   },
 
   async scheduled(_controller, env, ctx) {
+    if (isPublicSiteOnly(env)) { console.log('Scheduled run skipped: public-site-only preview.'); return; }
     const work = runScheduledWork(env).then((report) => console.log('Scheduled run:', JSON.stringify(report)));
     if (ctx?.waitUntil) ctx.waitUntil(work);
     await work;

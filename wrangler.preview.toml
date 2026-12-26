@@ -1,0 +1,34 @@
+# GDOF Story Engine: PUBLIC-SITE PREVIEW (read-only). Not production.
+#
+# Use only with:  npx wrangler deploy -c wrangler.preview.toml
+# (or `npm run deploy:preview`). The production config, wrangler.toml, is
+# untouched and still deploys the Worker "gdof-story-engine-api".
+#
+# Safety:
+# - Separate Worker name, so it cannot replace the production Worker.
+# - No scheduled triggers: crons = [] (no publishing or delivery runs).
+# - No routes or custom domains: it is reachable only on its workers.dev
+#   address. Do NOT attach engine.globaldevelopmentopportunityfoundation.org
+#   here without a separate, explicit decision.
+# - PUBLIC_SITE_ONLY="true": the Worker refuses every non-GET API request
+#   (admin, editor, generation, media changes, delivery) and its scheduled
+#   handler does nothing even if a trigger were added.
+# - Give this Worker NO secrets. The public site reads Supabase directly from
+#   the browser with the public anon key, built into dist/ at build time.
+name = "gdof-story-engine-preview"
+main = "worker/index.js"
+compatibility_date = "2026-12-05"
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = true
+
+[vars]
+PUBLIC_SITE_ONLY = "true"
+CORS_ORIGIN = "*"
+
+[triggers]
+crons = []
+
+# Same website build output as production; build it with
+# `npm run build:preview` (adds VITE_PUBLIC_SITE_ONLY=true: no staff sign-in).
+[assets]
+directory = "./dist"
