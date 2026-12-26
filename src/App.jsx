@@ -96,7 +96,7 @@ export default function App() {
       <header className="bg-emerald-950 text-white shadow-lg">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 flex items-center justify-between gap-4">
           <a href="#/" className="min-w-0">
-            <p className="text-[11px] tracking-widest uppercase text-emerald-300 font-semibold truncate">Global Development and Opportunity Foundation, Inc.</p>
+            <p className="text-[11px] leading-snug tracking-widest uppercase text-emerald-300 font-semibold">Global Development and Opportunity Foundation, Inc.</p>
             <h1 className="text-2xl sm:text-3xl font-bold mt-1">GDOF Impact Stories</h1>
             <p className="text-emerald-100 text-sm hidden sm:block">Empowering People. Transforming Communities.</p>
           </a>

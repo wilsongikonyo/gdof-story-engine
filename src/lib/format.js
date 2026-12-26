@@ -24,6 +24,14 @@ export function toLocalInput(date) {
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 }
 
+// Public pages show this instead of technical database messages.
+export const PUBLIC_LOAD_ERROR = 'Stories could not be loaded right now. Please try again in a few minutes.';
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function isStoryId(value) {
+  return UUID_PATTERN.test(String(value || ''));
+}
+
 // Supabase / PostgREST errors carry a message; never show raw objects.
 export function errorText(error) {
   if (!error) return '';

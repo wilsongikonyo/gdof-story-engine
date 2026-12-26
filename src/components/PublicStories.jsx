@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { CATEGORIES } from '../../shared/categories.js';
 import { supabase } from '../lib/supabase';
-import { errorText } from '../lib/format';
+import { PUBLIC_LOAD_ERROR } from '../lib/format';
 import StoryCard from './StoryCard';
 import { Button, Notice, Spinner, inputClass } from './ui';
 
@@ -47,7 +47,7 @@ export default function PublicStories() {
     setError('');
     fetchPage(0)
       .then((rows) => { if (active) { setStories(rows); setTotal(rows[0]?.total_count || 0); } })
-      .catch((err) => { if (active) setError(errorText(err)); })
+      .catch(() => { if (active) setError(PUBLIC_LOAD_ERROR); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
     // fetchPage only reads query and category, listed here.
@@ -65,8 +65,8 @@ export default function PublicStories() {
     try {
       const rows = await fetchPage(stories.length);
       setStories((list) => [...list, ...rows]);
-    } catch (err) {
-      setError(errorText(err));
+    } catch {
+      setError(PUBLIC_LOAD_ERROR);
     } finally {
       setLoadingMore(false);
     }

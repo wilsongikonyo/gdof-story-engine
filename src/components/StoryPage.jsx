@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Check, ExternalLink, Link2, Star } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { categoryName, errorText, formatDate } from '../lib/format';
+import { PUBLIC_LOAD_ERROR, categoryName, formatDate, isStoryId } from '../lib/format';
 import StoryChapters from './StoryChapters';
 import StoryCard from './StoryCard';
 import { Notice, Spinner } from './ui';
@@ -18,12 +18,14 @@ export default function StoryPage({ id }) {
     let active = true;
     setStory(undefined);
     setError('');
+    // A malformed link is simply "not found"; the database is not asked.
+    if (!isStoryId(id)) { setStory(null); setRelated([]); return undefined; }
     Promise.all([
       supabase.rpc('get_public_story', { p_id: id }),
       supabase.rpc('get_related_stories', { p_id: id, p_limit: 3 }),
     ]).then(([s, r]) => {
       if (!active) return;
-      if (s.error) { setError(errorText(s.error)); setStory(null); return; }
+      if (s.error) { setError(PUBLIC_LOAD_ERROR); setStory(null); return; }
       setStory(s.data?.[0] || null);
       setRelated(r.data || []);
     });
