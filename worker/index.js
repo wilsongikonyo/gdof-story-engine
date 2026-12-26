@@ -19,13 +19,16 @@ import {
   mediaPreviewUrl, removeStoryMedia, servePublicMedia, suggestMediaCaption, uploadStoryMedia,
 } from './lib/media.js';
 
-export const API_VERSION = '1.1.0';
+// This is the Worker's entry module: the Workers runtime treats every named
+// export here as an entrypoint and refuses to start if one is not a handler.
+// Export only the default handler object from this file.
+const API_VERSION = '1.1.0';
 
 // PUBLIC_SITE_ONLY="true" (set by wrangler.preview.toml) turns this Worker into
 // a read-only public preview: no admin, editor, generation, media-changing or
 // delivery routes, and the scheduled handler does nothing. Only GET/HEAD API
 // requests (health, public media, partner reads) are answered.
-export const isPublicSiteOnly = (env) => env?.PUBLIC_SITE_ONLY === 'true';
+const isPublicSiteOnly = (env) => env?.PUBLIC_SITE_ONLY === 'true';
 
 async function runGenerate(env, request, actor, body) {
   await enforceRateLimit(env, 'generate', actor.actor_id || clientIp(request));
@@ -114,7 +117,7 @@ const ROUTES = [
   ['POST', '/api/v1/media/remove', removeStoryMedia],
 ];
 
-export async function route(request, env, ctx) {
+async function route(request, env, ctx) {
   const url = new URL(request.url);
   if (isPublicSiteOnly(env) && request.method !== 'GET' && request.method !== 'HEAD') {
     return json({ error: 'This is a read-only public preview. Staff and delivery features are switched off here.' }, 503);
