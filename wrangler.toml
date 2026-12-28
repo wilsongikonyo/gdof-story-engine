@@ -6,6 +6,9 @@ compatibility_flags = ["global_fetch_strictly_public"]
 [vars]
 OPENAI_MODEL = "gpt-6.2-sol"
 CORS_ORIGIN = "*"
+# The public address of this Worker. Media links sent to partner websites
+# (the GDOF main site) are made absolute with it. Public value, not a secret.
+PUBLIC_API_BASE_URL = "https://engine.globaldevelopmentopportunityfoundation.org"
 
 [triggers]
 crons = ["*/5 * * * *"]

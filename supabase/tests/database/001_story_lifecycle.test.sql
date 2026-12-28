@@ -131,13 +131,13 @@ select throws_ok(format($$ select public.review_story(%L, 'unpublish') $$, :'sto
 select is(public.review_story(:'story_id', 'unpublish', 'Correction needed in paragraph two.'), 'APPROVED', 'unpublish');
 reset role;
 select is((select is_featured from public.stories where id = :'story_id'), false, 'unpublishing removes the featured flag');
-select is((select event_type || ':' || revision from public.website_delivery_queue where story_id = :'story_id'), 'story.unpublished:2', 'websites are told about the unpublish');
+select is((select event_type || ':' || revision from public.website_delivery_queue where story_id = :'story_id'), 'story.unpublished:3', 'websites are told about the unpublish (after the featured update, revision 2)');
 select is((select delivery_status from public.story_delivery_queue where story_id = :'story_id'), 'CANCELLED', 'unsent main-site delivery is cancelled');
 
 select tests.act_as(:'editor_id');
 select is(public.review_story(:'story_id', 'publish'), 'PUBLISHED', 'republishing keeps the earlier approval');
 reset role;
-select is((select event_type || ':' || revision from public.website_delivery_queue where story_id = :'story_id'), 'story.published:3', 'republish queues a new revision');
+select is((select event_type || ':' || revision from public.website_delivery_queue where story_id = :'story_id'), 'story.published:4', 'republish queues a new revision');
 
 -- 8. Withdrawing consent takes the story offline ------------------------------------------------
 select tests.act_as(:'editor_id');
