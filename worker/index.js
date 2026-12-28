@@ -19,7 +19,10 @@ import {
   mediaPreviewUrl, removeStoryMedia, servePublicMedia, suggestMediaCaption, uploadStoryMedia,
 } from './lib/media.js';
 
-export const API_VERSION = '1.1.0';
+// This is the Worker's entry module: the Workers runtime treats every named
+// export here as an entrypoint and refuses to start if one is not a handler.
+// Export only the default handler object from this file.
+const API_VERSION = '1.1.0';
 
 async function runGenerate(env, request, actor, body) {
   await enforceRateLimit(env, 'generate', actor.actor_id || clientIp(request));
@@ -105,7 +108,7 @@ const ROUTES = [
   ['POST', '/api/v1/media/remove', removeStoryMedia],
 ];
 
-export async function route(request, env, ctx) {
+async function route(request, env, ctx) {
   const url = new URL(request.url);
   const match = ROUTES.find(([method, path]) => method === request.method && path === url.pathname);
   if (match) return match[2](request, env, ctx);
