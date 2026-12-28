@@ -1,8 +1,11 @@
 # Production release checklist
 
-The production release has **not** been done yet. Follow the parts in order, and
-do not start a part until the one before it is checked. Every command runs in
-**PowerShell**, in the project folder:
+**State on 28 December 2026:**
+- **Parts A and B (steps 1–7) are done.**
+- **Step 8 and Parts C–G are still to do.**
+
+Follow the remaining parts in order, and do not start a part until the one before
+it is checked. Every command runs in **PowerShell**, in the project folder:
 
 ```powershell
 cd C:\Users\Wilson\gdof-story-engine
@@ -19,14 +22,31 @@ The Supabase tool on this computer is linked to **staging**. Every production
 command below names production explicitly with `--remote=jirziwgkpmzijzmnalgz`.
 Never run a production command without it.
 
-## Production today (checked read-only on 26 December 2026)
+## Pushing to `main` changes production straight away
 
-- **Migrations:** only the first 3 of 15 are recorded.
-  - Part of `20261216000001` was added by hand: the `source_notes` and `verification_notes` columns, and a visitor read rule.
-  - `db push` applies the whole file again safely. This was rehearsed.
-- **Data:** 4 stories waiting for approval, 7 categories, no users, no partner websites, no storage buckets.
-- **Unused extras that nothing reads:** the `partner_api_keys` table, 3 extra columns on `partner_webhooks`, and Supabase's automatic security event trigger. They're left alone.
-- **No Story Engine Worker exists yet.** No site reads this database, so **no outage window is needed**.
+Pushing to `main` does more than store code: it changes production immediately, with no confirmation.
+
+- **This repository:** Supabase's GitHub integration applies any new file in `supabase/migrations/` to the **production** database. This shows as the "Supabase Preview" check.
+  - Never push a migration to `main` that has not been through Part B's review.
+  - Put new migrations on a branch and merge them only when you mean to release them.
+- **Main website repository:** Cloudflare builds and **deploys the live website** after each push to its `main`.
+
+## Production today (checked read-only on 28 December 2026)
+
+- **Migrations:** all 15 are applied.
+  - The 12 new ones were applied at 13:31 UTC on 28 December by the GitHub integration, when the reviewed branches were merged into `main`.
+  - The result matches the local rehearsal exactly. `db push --dry-run` reports "Remote database is up to date".
+- **Data:** unchanged.
+  - 4 stories waiting for approval, 7 categories.
+  - No users, no partner websites and no deliveries.
+  - The private `story-media` bucket now exists.
+- **Unused extras that nothing reads:** they're left alone.
+  - the `partner_api_keys` table (row security on, no rules, so the public cannot read it)
+  - 3 extra columns on `partner_webhooks`
+  - Supabase's automatic security event trigger
+- **No Story Engine Worker exists yet,** so nothing reads or delivers from this database.
+- **Backups taken just after the update** are in `C:\Users\Wilson\gdof-backups\2026-12-28\story-engine-production\` (`schema.sql`, `data.sql`, `roles.sql`).
+  - They hold private data: never upload them or copy them into a project folder.
 
 ## What this release changes
 
@@ -71,6 +91,9 @@ Never run a production command without it.
    - Do **not** run `supabase link`: production is named in each command instead.
 
 ## Part B — Production database
+
+> **Steps 4–7 are done** (28 December 2026, see "Production today"). Start at step 8.
+> Keep steps 4–7 as the procedure for any future migration.
 
 4. **Back up production.** It asks for the production database password (Dashboard → Project Settings → Database).
    ```powershell
@@ -173,12 +196,19 @@ Never run a production command without it.
 
 ## Part E — Main website
 
-15. Follow `docs/STORY_ENGINE_RELEASE.md` in the **`gdof-foundation-website`** repository:
-    - back up its database
-    - add one table
-    - deploy the reviewed code
+15. Follow `docs/STORY_ENGINE_RELEASE.md` in the **`gdof-foundation-website`** repository.
+    - **Already done on 28 December 2026:**
+      - **The code is deployed.** Cloudflare deployed it automatically when it was merged into `main`; it's version `7e40246a`, and the earlier one was `ae1771c9`.
+      - **It was checked live:**
+        - the 7 program pages and the 4 existing stories are unchanged
+        - the Grants Radar list is no longer public
+        - all 7 secrets are kept, with the same database and media bindings
+      - **The database is backed up.**
+        - The export is in `C:\Users\Wilson\gdof-backups\2026-12-28\main-site-d1\`.
+        - The Time Travel bookmark before any change is `00000175-00000000-0000514f-e6d972008d01972686a1c2888113ea06`.
+    - **Still to do:** add the `engine_stories` table. Until then the site simply shows no Story Engine stories.
 
-    Its story endpoint stays switched off until Part F.
+    Its story endpoint stays switched off (it answers 503) until Part F.
 
 ## Part F — Connect the two
 
@@ -220,4 +250,8 @@ Never run a production command without it.
   - Story Engine **Admin → Partner websites → Revoke**.
   - Or, in the main website folder, run `npx wrangler secret delete GDOF_STORY_ENGINE_API_KEY`. Its endpoint then answers 503, and deliveries wait and retry.
 - **A delivery gave up (DEAD):** fix the cause, then **Admin → Partner websites → Send all published stories**. It sends dead deliveries again as a newer version.
-- **Full return to before the release:** restore the database from the step 4 backup files (ask your developer), then delete the Worker. Anything created after the backup is lost.
+- **Full return to before the release:**
+  - The 28 December backups were taken just **after** the database update.
+  - To undo the update itself, run the files in `supabase/rollback/` newest first (ask your developer). They delete no stories or audit records.
+  - Then delete the Worker.
+  - Restoring the backup files brings the database back to how it was on 28 December. Anything created after that is lost.
