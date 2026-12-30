@@ -25,6 +25,9 @@ export async function requestJson({
         headers: body === undefined ? headers : { 'content-type': 'application/json', ...headers },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
+        // A redirect could forward the request, credentials included, to
+        // another address: it is treated as a misconfigured endpoint.
+        redirect: 'manual',
       });
     } catch (error) {
       const reason = error?.name === 'TimeoutError' ? 'timed out' : 'could not be reached';
@@ -34,6 +37,10 @@ export async function requestJson({
       break;
     }
 
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw aiError('misconfigured', label + ' redirected the request (' + response.status + '); redirects are not followed. An administrator must check the endpoint.');
+    }
     const data = await response.json().catch(() => ({}));
     if (response.ok) return { data, response };
 

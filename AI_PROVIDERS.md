@@ -51,7 +51,16 @@ written to logs. Admin shows only whether each provider is configured.
 Add a secret with `npx.cmd wrangler secret put NAME --name gdof-story-engine-api`.
 
 **The self-hosted endpoint is a secret, not an admin setting,** so the dashboard
-cannot be used to point the Worker at another address.
+cannot be used to point the Worker at another address. It follows the same
+rules as partner-website endpoints:
+- `https://` on the standard port, with a public domain name
+- no IP address, no `user:password@`, no `?query`
+- no `.local`, `.internal`, `.lan` or other private names
+- no wildcard-DNS services such as nip.io
+- before each use, the domain must resolve only to public addresses
+- redirects are never followed, by any provider, so a key cannot be forwarded elsewhere
+
+An endpoint that breaks these rules is treated as not configured, and nothing is sent to it.
 
 Cloudflare Workers cannot reach a computer on a private network. Publish the
 model server through **Cloudflare Tunnel**, protect it with **Cloudflare Access**,

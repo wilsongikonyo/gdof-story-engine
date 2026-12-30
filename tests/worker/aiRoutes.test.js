@@ -154,3 +154,75 @@ describe('Check AI services', () => {
     expect(JSON.stringify(body)).not.toMatch(/sk-ant-secret|sk-test-not-real/);
   });
 });
+
+describe('editorial workflow is unchanged whichever provider writes the draft', () => {
+  const claude = (seen) => (c) => {
+    if (!c.url.endsWith('/v1/messages')) return undefined;
+    seen.push(c.json());
+    return jsonResponse({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(DRAFT) }] });
+  };
+  const env = { ...TEST_ENV, OPENAI_API_KEY: undefined, ANTHROPIC_API_KEY: 'sk-ant-test', AI_DRAFTING_PROVIDERS: 'anthropic:claude-m' };
+
+  it('testimonies without consent: the same no-quotation rule reaches the alternative provider', async () => {
+    quiet();
+    const seen = [];
+    const { state } = generateFetch(claude(seen));
+    const res = await call(request('/api/v1/manage', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: { ...MANUAL, testimony_consent: false } }), env);
+    expect(res.status).toBe(201);
+    expect(seen[0].system).toMatch(/WITHOUT confirmed consent to quote\. Do not quote them/);
+    expect(seen[0].messages[0].content).toMatch(/TESTIMONIES \(no consent to quote\)/);
+    expect(state.inserted.status).toBe('PENDING_APPROVAL');
+  });
+
+  it('testimonies with recorded consent: word-for-word rule is sent', async () => {
+    quiet();
+    const seen = [];
+    generateFetch(claude(seen));
+    const res = await call(request('/api/v1/manage', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: { ...MANUAL, testimony_consent: true } }), env);
+    expect(res.status).toBe(201);
+    expect(seen[0].system).toMatch(/supplied with recorded consent.*word for word/);
+  });
+
+  it('a provider cannot set the story status, publish it or add fields', async () => {
+    quiet();
+    const { state } = generateFetch((c) => (c.url.endsWith('/v1/messages')
+      ? jsonResponse({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ ...DRAFT, status: 'PUBLISHED', published_at: '2026-01-01', consent_confirmed: true }) }] })
+      : undefined));
+    const res = await call(request('/api/v1/manage', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: MANUAL }), env);
+    expect(res.status).toBe(201);
+    expect(state.inserted.status).toBe('PENDING_APPROVAL');
+    expect(state.inserted).not.toHaveProperty('published_at');
+    expect(state.inserted).not.toHaveProperty('consent_confirmed');
+  });
+
+  it('an unsupported category from any provider is refused, nothing is saved', async () => {
+    quiet();
+    const { state } = generateFetch((c) => (c.url.endsWith('/v1/messages')
+      ? jsonResponse({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ ...DRAFT, category_slug: 'weapons' }) }] })
+      : undefined));
+    const res = await call(request('/api/v1/manage', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: MANUAL }), env);
+    expect(res.status).toBe(502);
+    expect(state.inserted).toBeNull();
+  });
+
+  it('captions work without an OpenAI key when Gemini is approved, and stay suggestions', async () => {
+    quiet();
+    const saved = [];
+    installFetch({
+      rpc: {
+        is_story_editor: () => true, rate_limit_hit: () => true,
+        get_media_file: () => [{ story_id: STORY_ID, storage_path: STORY_ID + '/a.jpg', mime_type: 'image/jpeg', media_status: 'PENDING', story_status: 'PENDING_APPROVAL' }],
+        save_media_ai_suggestion: (body) => { saved.push(body); return null; },
+      },
+      storage: () => new Response(JPEG),
+      other: (c) => (c.url.includes(':generateContent')
+        ? jsonResponse({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"caption":"A classroom.","alt_text":"Desks in a classroom."}' }] } }] })
+        : undefined),
+    });
+    const res = await call(request('/api/v1/media/suggest', { method: 'POST', headers: { authorization: 'Bearer ' + editorToken }, json: { media_id: MEDIA_ID } }),
+      { ...TEST_ENV, OPENAI_API_KEY: undefined, GEMINI_API_KEY: 'gemini-test', AI_CAPTIONING_PROVIDERS: 'gemini:g' });
+    expect(res.status).toBe(200);
+    expect((await res.json()).message).toMatch(/editor must accept/);
+    expect(saved).toHaveLength(1);
+  });
+});

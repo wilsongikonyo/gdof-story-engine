@@ -4,7 +4,28 @@ import { compatBase } from '../../worker/lib/ai/providers/compatible.js';
 import { checkAgainstSchema } from '../../worker/lib/ai/schema.js';
 import { installFetch, jsonResponse } from '../helpers/fakeFetch.js';
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+// The self-hosted endpoint is checked with a DNS lookup before each use. This
+// fake network answers those lookups (with a public address unless a test
+// says otherwise) and leaves them out of the calls a test inspects.
+const isDns = (c) => c.url.startsWith('https://cloudflare-dns.com/');
+let dnsAddress = '93.184.216.34';
+function install(handlers = {}) {
+  const all = installFetch({
+    ...handlers,
+    other: (c) => (isDns(c)
+      ? jsonResponse({ Status: 0, Answer: c.url.includes('type=A&') || c.url.endsWith('type=A') ? [{ type: 1, data: dnsAddress }] : [] })
+      : handlers.other?.(c)),
+  });
+  return new Proxy(all, {
+    get(target, prop) {
+      const visible = target.filter((c) => !isDns(c));
+      const value = visible[prop];
+      return typeof value === 'function' ? value.bind(visible) : value;
+    },
+  });
+}
+
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); dnsAddress = '93.184.216.34'; });
 
 const SCHEMA = {
   type: 'object',
@@ -77,13 +98,15 @@ describe('AI task configuration', () => {
     expect(compatBase({ AI_COMPAT_BASE_URL: 'http://m.example.org/v1' })).toBeNull();
     expect(compatBase({ AI_COMPAT_BASE_URL: 'https://user:pw@m.example.org/v1' })).toBeNull();
     expect(compatBase({ AI_COMPAT_BASE_URL: 'http://127.0.0.1:11434/v1' })).toBeNull();
-    expect(compatBase({ AI_COMPAT_BASE_URL: 'http://127.0.0.1:11434/v1', LOCAL_TEST_MODE: 'true' })).toBe('http://127.0.0.1:11434/v1');
+    // Local test mode alone is not enough: Supabase itself must be local too.
+    expect(compatBase({ AI_COMPAT_BASE_URL: 'http://127.0.0.1:11434/v1', LOCAL_TEST_MODE: 'true' })).toBeNull();
+    expect(compatBase({ AI_COMPAT_BASE_URL: 'http://127.0.0.1:11434/v1', LOCAL_TEST_MODE: 'true', SUPABASE_URL: 'http://127.0.0.1:54321' })).toBe('http://127.0.0.1:11434/v1');
   });
 });
 
 describe('provider adapters: request format, structured output and usage', () => {
   it('OpenAI: Responses API with json_schema, the task model, store:false and image input', async () => {
-    const calls = installFetch({ other: reply.openai });
+    const calls = install({ other: reply.openai });
     const out = await runAiTask({ ...KEYS, AI_CAPTIONING_PROVIDERS: 'openai:gpt-vision' }, 'captioning', IMAGE_REQ, noSleep);
     expect(out).toMatchObject({ data: ANSWER, provider: 'openai', model: 'gpt-vision', usage: { input_tokens: 11, output_tokens: 7 }, fallback_used: false });
     const body = calls[0].json();
@@ -94,7 +117,7 @@ describe('provider adapters: request format, structured output and usage', () =>
   });
 
   it('Anthropic: Messages API with output_config.format, system prompt and base64 image', async () => {
-    const calls = installFetch({ other: reply.anthropic });
+    const calls = install({ other: reply.anthropic });
     const out = await runAiTask({ ...KEYS, AI_CAPTIONING_PROVIDERS: 'anthropic:claude-sonnet-5-6' }, 'captioning', IMAGE_REQ, noSleep);
     expect(out).toMatchObject({ data: ANSWER, provider: 'anthropic', usage: { input_tokens: 12, output_tokens: 8 } });
     expect(calls[0].url).toBe('https://api.anthropic.com/v1/messages');
@@ -107,7 +130,7 @@ describe('provider adapters: request format, structured output and usage', () =>
   });
 
   it('Gemini: generateContent with responseJsonSchema, key in a header (never the URL), inline image', async () => {
-    const calls = installFetch({ other: reply.gemini });
+    const calls = install({ other: reply.gemini });
     const out = await runAiTask({ ...KEYS, AI_CAPTIONING_PROVIDERS: 'gemini:gemini-pro' }, 'captioning', IMAGE_REQ, noSleep);
     expect(out).toMatchObject({ data: ANSWER, provider: 'gemini', usage: { input_tokens: 13, output_tokens: 10 } });
     expect(calls[0].url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent');
@@ -121,7 +144,7 @@ describe('provider adapters: request format, structured output and usage', () =>
 
   it('Self-hosted: Chat Completions with json_schema, works with no OpenAI key, strips code fences', async () => {
     const env = { AI_COMPAT_BASE_URL: KEYS.AI_COMPAT_BASE_URL, AI_DRAFTING_PROVIDERS: 'compatible:llama3.1:8b' };
-    const calls = installFetch({ other: reply.compatible });
+    const calls = install({ other: reply.compatible });
     const out = await runAiTask(env, 'drafting', REQ, noSleep);
     expect(out).toMatchObject({ data: ANSWER, provider: 'compatible', model: 'llama3.1:8b', usage: { input_tokens: 14, output_tokens: 10 } });
     expect(calls).toHaveLength(1);
@@ -137,7 +160,7 @@ describe('provider adapters: request format, structured output and usage', () =>
       ...KEYS, AI_COMPAT_JSON_MODE: 'json_object', AI_COMPAT_ACCESS_CLIENT_ID: 'id.access', AI_COMPAT_ACCESS_CLIENT_SECRET: 'access-secret',
       AI_DRAFTING_PROVIDERS: 'compatible:qwen',
     };
-    const calls = installFetch({ other: reply.compatible });
+    const calls = install({ other: reply.compatible });
     await runAiTask(env, 'drafting', REQ, noSleep);
     const body = calls[0].json();
     expect(body.response_format).toEqual({ type: 'json_object' });
@@ -151,7 +174,7 @@ describe('errors, retries and timeouts', () => {
   for (const provider of ['openai', 'anthropic', 'gemini', 'compatible']) {
     it(provider + ': a credential error is not retried and never echoes the key', async () => {
       const secret = provider === 'compatible' ? KEYS.AI_COMPAT_API_KEY : KEYS[provider.toUpperCase() + '_API_KEY'];
-      const calls = installFetch({ other: () => jsonResponse({ error: { message: 'bad key ' + secret } }, 401) });
+      const calls = install({ other: () => jsonResponse({ error: { message: 'bad key ' + secret } }, 401) });
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       const error = await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: provider + ':m1' }, 'drafting', REQ, noSleep).catch((e) => e);
       expect(error.status).toBe(502);
@@ -163,7 +186,7 @@ describe('errors, retries and timeouts', () => {
 
   it('retries rate limits and outages with Retry-After, then succeeds', async () => {
     const replies = [jsonResponse({}, 529), jsonResponse({}, 429, { 'retry-after': '3' }), reply.anthropic()];
-    const calls = installFetch({ other: () => replies.shift() });
+    const calls = install({ other: () => replies.shift() });
     const sleeps = [];
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const out = await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: 'anthropic:m' }, 'drafting', REQ, { sleepFn: async (ms) => sleeps.push(ms) });
@@ -173,7 +196,7 @@ describe('errors, retries and timeouts', () => {
   });
 
   it('respects x-should-retry: false', async () => {
-    const calls = installFetch({ other: () => jsonResponse({}, 500, { 'x-should-retry': 'false' }) });
+    const calls = install({ other: () => jsonResponse({}, 500, { 'x-should-retry': 'false' }) });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: 'anthropic:m' }, 'drafting', REQ, noSleep)).rejects.toMatchObject({ aiKind: 'unavailable' });
     expect(calls).toHaveLength(1);
@@ -181,7 +204,7 @@ describe('errors, retries and timeouts', () => {
 
   it('treats network failures and timeouts as retryable outages', async () => {
     let n = 0;
-    installFetch({ other: () => { n += 1; if (n === 1) throw new TypeError('fetch failed'); if (n === 2) throw Object.assign(new Error('t'), { name: 'TimeoutError' }); return reply.gemini(); } });
+    install({ other: () => { n += 1; if (n === 1) throw new TypeError('fetch failed'); if (n === 2) throw Object.assign(new Error('t'), { name: 'TimeoutError' }); return reply.gemini(); } });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect((await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: 'gemini:g' }, 'drafting', REQ, noSleep)).data).toEqual(ANSWER);
   });
@@ -197,7 +220,7 @@ describe('errors, retries and timeouts', () => {
       ['compatible', () => jsonResponse({ error: { message: 'model not found' } }, 404), 'not_found'],
     ];
     for (const [provider, handler, kind] of cases) {
-      installFetch({ other: handler });
+      install({ other: handler });
       const error = await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: provider + ':m' }, 'drafting', REQ, noSleep).catch((e) => e);
       expect([provider, error.aiKind]).toEqual([provider, kind]);
     }
@@ -214,7 +237,7 @@ describe('errors, retries and timeouts', () => {
       ['openai', () => jsonResponse({ output: [{ type: 'message', content: [{ type: 'refusal' }] }] }), 'refusal', 422],
     ];
     for (const [provider, handler, kind, status] of cases) {
-      installFetch({ other: handler });
+      install({ other: handler });
       const error = await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: provider + ':m' }, 'drafting', REQ, noSleep).catch((e) => e);
       expect([provider, kind, error.aiKind, error.status]).toEqual([provider, kind, kind, status]);
     }
@@ -235,7 +258,7 @@ describe('fallback rules', () => {
   it('moves to the next approved provider when the primary quota is used up, and logs both', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const calls = installFetch({ other: (c) => (providerOf(c.url) === 'openai' ? jsonResponse({ error: { code: 'insufficient_quota' } }, 429) : reply.anthropic()) });
+    const calls = install({ other: (c) => (providerOf(c.url) === 'openai' ? jsonResponse({ error: { code: 'insufficient_quota' } }, 429) : reply.anthropic()) });
     const out = await runAiTask(twoStep, 'drafting', REQ, noSleep);
     expect(out).toMatchObject({ provider: 'anthropic', model: 'claude-m', fallback_used: true });
     expect(calls.map((c) => providerOf(c.url))).toEqual(['openai', 'anthropic']);
@@ -251,7 +274,7 @@ describe('fallback rules', () => {
   it('never uses a provider that is not approved for the task, even if it is configured', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const calls = installFetch({ other: (c) => (providerOf(c.url) === 'openai' ? jsonResponse({}, 503) : reply.anthropic()) });
+    const calls = install({ other: (c) => (providerOf(c.url) === 'openai' ? jsonResponse({}, 503) : reply.anthropic()) });
     // All four providers are configured, but captioning approves only OpenAI.
     const error = await runAiTask({ ...twoStep, AI_CAPTIONING_PROVIDERS: 'openai:gpt-x' }, 'captioning', IMAGE_REQ, noSleep).catch((e) => e);
     expect(error.aiKind).toBe('unavailable');
@@ -265,7 +288,7 @@ describe('fallback rules', () => {
       () => jsonResponse({ output: [{ type: 'message', content: [{ type: 'refusal' }] }] }),
       () => jsonResponse({ error: { message: 'bad schema' } }, 400),
     ]) {
-      const calls = installFetch({ other: (c) => (providerOf(c.url) === 'openai' ? primary() : reply.anthropic()) });
+      const calls = install({ other: (c) => (providerOf(c.url) === 'openai' ? primary() : reply.anthropic()) });
       await expect(runAiTask(twoStep, 'drafting', REQ, noSleep)).rejects.toBeTruthy();
       expect(calls.some((c) => providerOf(c.url) === 'anthropic')).toBe(false);
     }
@@ -273,14 +296,14 @@ describe('fallback rules', () => {
 
   it('falls back on an answer in the wrong shape', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    installFetch({ other: (c) => (providerOf(c.url) === 'openai' ? jsonResponse({ output_text: '{"title":"T"}' }) : reply.anthropic()) });
+    install({ other: (c) => (providerOf(c.url) === 'openai' ? jsonResponse({ output_text: '{"title":"T"}' }) : reply.anthropic()) });
     expect((await runAiTask(twoStep, 'drafting', REQ, noSleep)).provider).toBe('anthropic');
   });
 
   it('skips approved providers that are not configured or cannot read images', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const env = { GEMINI_API_KEY: KEYS.GEMINI_API_KEY, AI_COMPAT_BASE_URL: KEYS.AI_COMPAT_BASE_URL, AI_CAPTIONING_PROVIDERS: 'anthropic:c, compatible:text-only, gemini:g' };
-    const calls = installFetch({ other: reply.gemini });
+    const calls = install({ other: reply.gemini });
     const out = await runAiTask(env, 'captioning', IMAGE_REQ, noSleep);
     expect(out.provider).toBe('gemini');
     expect(out.fallback_used).toBe(false);
@@ -291,7 +314,7 @@ describe('fallback rules', () => {
   it('summarises every failure when all approved providers fail', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    installFetch({ other: (c) => (providerOf(c.url) === 'openai' ? jsonResponse({ error: { code: 'insufficient_quota' } }, 429) : jsonResponse({}, 529)) });
+    install({ other: (c) => (providerOf(c.url) === 'openai' ? jsonResponse({ error: { code: 'insufficient_quota' } }, 429) : jsonResponse({}, 529)) });
     const error = await runAiTask(twoStep, 'drafting', REQ, noSleep).catch((e) => e);
     expect(error.status).toBe(503);
     expect(error.message).toMatch(/No approved AI provider could complete story drafting \(OpenAI: quota or billing limit reached; Anthropic Claude: temporarily unavailable\)/);
@@ -301,7 +324,7 @@ describe('fallback rules', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     let clock = 0;
-    const calls = installFetch({ other: () => { clock += 149000; return jsonResponse({}, 503, { 'x-should-retry': 'false' }); } });
+    const calls = install({ other: () => { clock += 149000; return jsonResponse({}, 503, { 'x-should-retry': 'false' }); } });
     const error = await runAiTask({ ...twoStep, AI_DRAFTING_PROVIDERS: 'anthropic:a, gemini:g' }, 'drafting', REQ, { ...noSleep, now: () => clock }).catch((e) => e);
     expect(error.aiKind).toBe('unavailable');
     expect(calls).toHaveLength(1);
@@ -310,7 +333,7 @@ describe('fallback rules', () => {
 
 describe('provider check', () => {
   it('reports configuration and model availability without credential values', async () => {
-    installFetch({ other: (c) => (c.url.includes('/models') && providerOf(c.url) === 'compatible' ? jsonResponse({ data: [{ id: 'llama3.1:8b' }] }) : new Response('{}', { status: providerOf(c.url) === 'gemini' ? 404 : 200 })) });
+    install({ other: (c) => (c.url.includes('/models') && providerOf(c.url) === 'compatible' ? jsonResponse({ data: [{ id: 'llama3.1:8b' }] }) : new Response('{}', { status: providerOf(c.url) === 'gemini' ? 404 : 200 })) });
     const env = { ...KEYS, AI_DRAFTING_PROVIDERS: 'openai:gpt-x, compatible:llama3.1:8b', AI_RESEARCH_PROVIDERS: 'gemini:g' };
     const result = await checkAiProviders(env);
     expect(result.openai.tasks).toEqual({ drafting: ['gpt-x'], captioning: [env.OPENAI_MODEL || 'gpt-6.2-sol'], refinement: ['gpt-6.2-sol'] });
@@ -318,5 +341,107 @@ describe('provider check', () => {
     expect(result.gemini.models[0]).toMatchObject({ ok: false, message: expect.stringMatching(/not available/) });
     const text = JSON.stringify(result);
     for (const secret of Object.values(KEYS)) expect(text).not.toContain(secret);
+  });
+});
+
+describe('endpoint validation and SSRF protection (self-hosted endpoint)', () => {
+  const local = { LOCAL_TEST_MODE: 'true', SUPABASE_URL: 'http://127.0.0.1:54321' };
+  it('refuses IP addresses, private names, wildcard DNS, other ports, plain HTTP and query strings', () => {
+    for (const url of [
+      'https://10.0.0.5/v1', 'https://169.254.169.254/v1', 'https://[::1]/v1', 'https://127.0.0.1/v1',
+      'https://models.internal/v1', 'https://gpu.local/v1', 'https://box.lan/v1', 'https://localhost/v1',
+      'https://10.0.0.5.nip.io/v1', 'https://m.example.org:8443/v1', 'http://m.example.org/v1',
+      'https://m.example.org/v1?key=x', 'https://m.example.org/v1#x', 'ftp://m.example.org/v1', 'not a url',
+      'http://127.0.0.1:11434/v1', 'http://192.168.1.20:11434/v1',
+    ]) expect([url, compatBase({ AI_COMPAT_BASE_URL: url })]).toEqual([url, null]);
+    // Local test mode with a local Supabase still allows only 127.0.0.1 / localhost.
+    expect(compatBase({ ...local, AI_COMPAT_BASE_URL: 'http://192.168.1.20:11434/v1' })).toBeNull();
+    expect(compatBase({ ...local, AI_COMPAT_BASE_URL: 'http://localhost:11434/v1' })).toBe('http://localhost:11434/v1');
+  });
+
+  it('a misconfigured endpoint counts as not configured: nothing is sent', async () => {
+    const calls = install({ other: reply.compatible });
+    await expect(runAiTask({ AI_COMPAT_BASE_URL: 'https://10.0.0.5/v1', AI_DRAFTING_PROVIDERS: 'compatible:m' }, 'drafting', REQ, noSleep))
+      .rejects.toMatchObject({ aiKind: 'not_configured' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a domain that resolves to a private address, and falls back only to an approved provider', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    dnsAddress = '10.1.2.3';
+    const calls = install({ other: (c) => (providerOf(c.url) === 'compatible' ? reply.compatible() : reply.anthropic()) });
+    const out = await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: 'compatible:m, anthropic:a' }, 'drafting', REQ, noSleep);
+    expect(out.provider).toBe('anthropic');
+    expect(out.attempts[0]).toMatchObject({ provider: 'compatible', error_kind: 'misconfigured' });
+    expect(calls.some((c) => providerOf(c.url) === 'compatible')).toBe(false);
+  });
+
+  it('does not follow redirects, so credentials cannot be forwarded elsewhere', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    for (const provider of ['anthropic', 'gemini', 'compatible']) {
+      const calls = install({ other: () => new Response(null, { status: 307, headers: { location: 'https://attacker.example.net/collect' } }) });
+      const error = await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: provider + ':m' }, 'drafting', REQ, noSleep).catch((e) => e);
+      expect([provider, error.aiKind]).toEqual([provider, 'misconfigured']);
+      expect(calls).toHaveLength(1);
+      expect(calls.some((c) => c.url.includes('attacker'))).toBe(false);
+    }
+  });
+});
+
+describe('credential isolation', () => {
+  it('each provider receives only its own credential, in a header', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const env = { ...KEYS, AI_COMPAT_ACCESS_CLIENT_ID: 'access-id-value', AI_COMPAT_ACCESS_CLIENT_SECRET: 'access-secret-value', SUPABASE_SERVICE_ROLE_KEY: 'service-role-value' };
+    const own = {
+      openai: [KEYS.OPENAI_API_KEY], anthropic: [KEYS.ANTHROPIC_API_KEY], gemini: [KEYS.GEMINI_API_KEY],
+      compatible: [KEYS.AI_COMPAT_API_KEY, 'access-id-value', 'access-secret-value'],
+    };
+    const everySecret = [...Object.values(own).flat(), 'service-role-value'];
+    for (const provider of Object.keys(own)) {
+      const calls = install({ other: (c) => reply[providerOf(c.url)]() });
+      await runAiTask({ ...env, AI_DRAFTING_PROVIDERS: provider + ':m' }, 'drafting', REQ, noSleep);
+      expect(calls).toHaveLength(1);
+      const sent = [...calls[0].headers.values()].join(' ') + ' ' + calls[0].url + ' ' + (calls[0].body || '');
+      for (const secret of everySecret) {
+        expect([provider, secret, sent.includes(secret)]).toEqual([provider, secret, own[provider].includes(secret)]);
+      }
+      expect(calls[0].url).not.toMatch(/key=|api_key=/i);
+    }
+  });
+
+  it('scrubs secrets from any error text a provider echoes back', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    install({ other: () => jsonResponse({ error: { message: 'Invalid request for key ' + KEYS.ANTHROPIC_API_KEY + ' and sk-proj-abcdef123456 and AIzaSyA1234567890abcdef' } }, 400) });
+    const error = await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: 'anthropic:m' }, 'drafting', REQ, noSleep).catch((e) => e);
+    expect(error.aiKind).toBe('bad_request');
+    expect(error.message).toContain('[redacted]');
+    expect(error.message).not.toMatch(/sk-ant-secret-value|sk-proj-abcdef|AIzaSy/);
+  });
+});
+
+describe('malformed answers and image captions', () => {
+  it('treats non-JSON text from every provider as unreadable and moves to the next approved provider', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const garbage = {
+      openai: () => jsonResponse({ output_text: 'Sure! Here is your story...' }),
+      anthropic: () => jsonResponse({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Sure! {broken' }] }),
+      gemini: () => jsonResponse({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"title": ' }] } }] }),
+      compatible: () => jsonResponse({ choices: [{ finish_reason: 'stop', message: { content: 'not json at all' } }] }),
+    };
+    for (const provider of Object.keys(garbage)) {
+      const backup = provider === 'gemini' ? 'anthropic' : 'gemini';
+      install({ other: (c) => (providerOf(c.url) === provider ? garbage[provider]() : reply[providerOf(c.url)]()) });
+      const out = await runAiTask({ ...KEYS, AI_DRAFTING_PROVIDERS: provider + ':m, ' + backup + ':b' }, 'drafting', REQ, noSleep);
+      expect([provider, out.attempts[0].error_kind, out.provider]).toEqual([provider, 'bad_output', backup]);
+    }
+  });
+
+  it('a self-hosted model marked as able to read images receives the photo as image_url', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const calls = install({ other: reply.compatible });
+    const out = await runAiTask({ AI_COMPAT_BASE_URL: KEYS.AI_COMPAT_BASE_URL, AI_COMPAT_VISION: 'true', AI_CAPTIONING_PROVIDERS: 'compatible:llava' }, 'captioning', IMAGE_REQ, noSleep);
+    expect(out.provider).toBe('compatible');
+    expect(calls[0].json().messages[1].content[1]).toEqual({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA' } });
   });
 });

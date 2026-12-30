@@ -33,7 +33,7 @@ export const openaiProvider = {
 
   async checkModel(env, model) {
     const response = await fetch(base(env) + '/models/' + encodeURIComponent(model), {
-      headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY }, signal: AbortSignal.timeout(15000),
+      headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY }, signal: AbortSignal.timeout(15000), redirect: 'manual',
     });
     await response.body?.cancel().catch(() => {});
     return response.status;

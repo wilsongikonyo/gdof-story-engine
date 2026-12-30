@@ -57,7 +57,7 @@ export const geminiProvider = {
   },
 
   async checkModel(env, model) {
-    const response = await fetch(base(env) + modelPath(model), { headers: headers(env), signal: AbortSignal.timeout(15000) });
+    const response = await fetch(base(env) + modelPath(model), { headers: headers(env), signal: AbortSignal.timeout(15000), redirect: 'manual' });
     await response.body?.cancel().catch(() => {});
     return response.status;
   },

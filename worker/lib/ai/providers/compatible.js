@@ -1,21 +1,36 @@
 import { aiError } from '../errors.js';
 import { dataUrl, parseModelJson, requestJson } from '../transport.js';
+import { checkOutboundUrl, isLocalTestTarget, resolvePublicAddresses } from '../../ssrf.js';
 
 const LABEL = 'Self-hosted model';
-const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 // The endpoint is a Worker secret, never an admin form field, so it cannot be
-// pointed at arbitrary addresses from the dashboard. It must use HTTPS; plain
-// HTTP is accepted only for a local test server in local test mode.
+// pointed at arbitrary addresses from the dashboard. It follows the same
+// rules as partner-website endpoints (ssrf.js): HTTPS on the standard port, a
+// public domain name (no IP address, no userinfo, no wildcard-DNS domain).
+// Plain HTTP to 127.0.0.1 is accepted only in local test mode, which itself
+// requires a local Supabase.
 export function compatBase(env) {
   const raw = String(env.AI_COMPAT_BASE_URL || '').trim();
   if (!raw) return null;
   let url;
-  try { url = new URL(raw); } catch { return null; }
-  if (url.username || url.password || url.search || url.hash) return null;
-  const localTest = env.LOCAL_TEST_MODE === 'true' && url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname);
-  if (url.protocol !== 'https:' && !localTest) return null;
+  try { url = checkOutboundUrl(raw, env); } catch { return null; }
+  if (url.search || url.hash) return null;
   return url.toString().replace(/\/$/, '');
+}
+
+// Before each use: the domain must resolve only to public addresses, so a
+// DNS change cannot turn the endpoint into a path to an internal network.
+async function assertPublicEndpoint(env) {
+  const base = compatBase(env);
+  const url = new URL(base);
+  if (isLocalTestTarget(url, env)) return base;
+  try {
+    await resolvePublicAddresses(url.hostname.replace(/\.$/, ''), env);
+  } catch {
+    throw aiError('misconfigured', 'The self-hosted model endpoint does not resolve to a public address. An administrator must check AI_COMPAT_BASE_URL.');
+  }
+  return base;
 }
 
 function headers(env) {
@@ -71,8 +86,9 @@ export const compatibleProvider = {
     if (mode === 'json_schema') body.response_format = { type: 'json_schema', json_schema: { name: req.schemaName, strict: true, schema: req.schema } };
     if (mode === 'json_object') body.response_format = { type: 'json_object' };
 
+    const endpoint = await assertPublicEndpoint(env);
     const { data } = await requestJson({
-      url: compatBase(env) + '/chat/completions', headers: headers(env), body,
+      url: endpoint + '/chat/completions', headers: headers(env), body,
       label: LABEL, classify, timeoutMs, sleepFn, retries,
     });
     const choice = data.choices?.[0];
@@ -85,7 +101,8 @@ export const compatibleProvider = {
   },
 
   async checkModel(env, model) {
-    const response = await fetch(compatBase(env) + '/models', { headers: headers(env), signal: AbortSignal.timeout(15000) });
+    const endpoint = await assertPublicEndpoint(env);
+    const response = await fetch(endpoint + '/models', { headers: headers(env), signal: AbortSignal.timeout(15000), redirect: 'manual' });
     if (!response.ok) { await response.body?.cancel().catch(() => {}); return response.status; }
     const data = await response.json().catch(() => ({}));
     return (data.data || []).some((item) => item.id === model) ? 200 : 404;

@@ -1,4 +1,4 @@
-import { AI_ERROR, aiError, allowsFallback, errorKind } from './errors.js';
+import { AI_ERROR, aiError, allowsFallback, errorKind, redactSecrets } from './errors.js';
 import { AI_TASKS, PROVIDERS, resolveTaskChain } from './config.js';
 import { checkAgainstSchema } from './schema.js';
 
@@ -76,6 +76,7 @@ export async function runAiTask(env, task, req, { sleepFn = realSleep, now = Dat
     } catch (error) {
       const kind = errorKind(error);
       if (!kind) throw error;
+      error.message = redactSecrets(error.message, env);
       attempts.push({ ...base, outcome: 'failed', error_kind: kind, latency_ms: now() - started });
       logAttempt(attempts.at(-1));
       if (!allowsFallback(kind)) throw error;
