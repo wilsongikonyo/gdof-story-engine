@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Check, Copy, Plus, RefreshCw, Send, Sparkles } from 'lucide-react';
 import { adminRequest } from '../lib/admin';
 import { API_BASE_URL } from '../lib/media';
@@ -148,6 +148,20 @@ function ServiceCheck() {
       <Button variant="outline" className="text-xs" busy={busy} onClick={check}>Check AI services</Button>
       {error && <p role="alert" className="text-red-700">{error}</p>}
       {result && <ul role="status" className="space-y-1">{line('OpenAI', result.openai)}{line('ReliefWeb research', result.reliefweb)}</ul>}
+      {result?.providers && (
+        <ul className="space-y-1" aria-label="AI providers by task">
+          {Object.entries(result.providers).filter(([, p]) => p.configured || Object.keys(p.tasks).length).map(([id, p]) => (
+            <li key={id}>
+              <span className="font-medium">{p.label}</span>
+              {' · '}{p.configured ? 'configured' : 'not configured'}
+              {' · approved for: '}{Object.keys(p.tasks).join(', ') || 'no task'}
+              <ul className="ml-4">
+                {p.models.map((m) => <Fragment key={m.model}>{line(m.model, m)}</Fragment>)}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

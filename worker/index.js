@@ -26,8 +26,15 @@ const API_VERSION = '1.1.0';
 
 async function runGenerate(env, request, actor, body) {
   await enforceRateLimit(env, 'generate', actor.actor_id || clientIp(request));
-  const result = await generateStory(env, body);
-  await recordAdminAction(env, actor, 'generate_story', result.story?.id, { mode: result.story?.generation_mode || null });
+  const { ai, ...result } = await generateStory(env, body);
+  // Which provider and model wrote the draft is kept internal: it goes to the
+  // admin-only audit log and is not part of the response or any story payload.
+  await recordAdminAction(env, actor, 'generate_story', result.story?.id, {
+    mode: result.story?.generation_mode || null,
+    ai_provider: ai?.provider || null,
+    ai_model: ai?.model || null,
+    ai_fallback: Boolean(ai?.fallback_used),
+  });
   return json({ message: 'Draft generated and queued for editorial review.', ...result }, 201);
 }
 

@@ -5,8 +5,18 @@
 SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
 
-# OpenAI key used for story generation
+# OpenAI key (the default provider for every AI task)
 OPENAI_API_KEY=
+
+# Optional AI providers (see AI_PROVIDERS.md). Each is used only for the tasks
+# that list it in AI_<TASK>_PROVIDERS. Keys are Worker secrets in production.
+# ANTHROPIC_API_KEY=
+# GEMINI_API_KEY=
+# Self-hosted OpenAI-compatible endpoint (Ollama, vLLM, LM Studio); HTTPS only
+# AI_COMPAT_BASE_URL=
+# AI_COMPAT_API_KEY=
+# AI_COMPAT_ACCESS_CLIENT_ID=
+# AI_COMPAT_ACCESS_CLIENT_SECRET=
 
 # Optional shared secret for scripts calling admin routes (x-admin-secret).
 # Signed-in admins use their Supabase session instead.
