@@ -23,6 +23,7 @@ export default function MediaManager({ story, onChange }) {
   const [roughDraft, setRoughDraft] = useState('');
   const [evidence, setEvidence] = useState('');
   const [intention, setIntention] = useState('');
+  const [refinementVersions, setRefinementVersions] = useState([]);
   const replaceInput = useRef(null);
   const [replacing, setReplacing] = useState(null);
   const editable = EDITABLE.includes(story.status);
@@ -31,6 +32,8 @@ export default function MediaManager({ story, onChange }) {
     const { data, error } = await supabase.rpc('get_story_media', { p_story_id: story.id });
     if (error) { setMessage('Error: ' + errorText(error)); return; }
     setItems(data || []);
+    const versions = await supabase.from('story_refinement_versions').select('id, original_brief, source_material, writing_intention, ai_result, created_at').eq('story_id', story.id).order('created_at', { ascending: false }).limit(10);
+    if (!versions.error) setRefinementVersions(versions.data || []);
     setTexts(Object.fromEntries((data || []).map((m) => [m.id, { caption: m.caption || '', alt_text: m.alt_text || '' }])));
   }
 
@@ -134,6 +137,24 @@ export default function MediaManager({ story, onChange }) {
             }, 'Refined draft saved for editorial review.')}>
             <Sparkles size={14} aria-hidden="true" /> Refine story with AI
           </Button>
+        </section>
+      )}
+      {refinementVersions.length > 0 && (
+        <section className="border border-slate-200 rounded-xl p-3 space-y-2">
+          <h5 className="font-semibold text-sm">Original notes and refinement history</h5>
+          <p className="text-xs text-slate-500">The last 10 AI refinements are retained for comparison. Your original notes and evidence are not overwritten.</p>
+          {refinementVersions.map((version, index) => (
+            <details key={version.id} className="border-t border-slate-200 pt-2 text-xs">
+              <summary className="cursor-pointer font-semibold">Refinement {refinementVersions.length - index} · {new Date(version.created_at).toLocaleString()}</summary>
+              <p className="font-semibold mt-2">Original notes</p><p className="whitespace-pre-wrap">{version.original_brief}</p>
+              <p className="font-semibold mt-2">Verification evidence</p><p className="whitespace-pre-wrap">{version.source_material}</p>
+              <p className="font-semibold mt-2">Writing intention</p><p className="whitespace-pre-wrap">{version.writing_intention || 'Default professional tone'}</p>
+              <p className="font-semibold mt-2">AI-produced version at that time</p>
+              <p className="font-semibold">{version.ai_result?.title}</p>
+              <p className="whitespace-pre-wrap">{version.ai_result?.full_story}</p>
+              <p className="font-semibold mt-2">Verification notes</p><p className="whitespace-pre-wrap">{version.ai_result?.verification_notes}</p>
+            </details>
+          ))}
         </section>
       )}
       {items.length === 0 && <p className="text-xs text-slate-500">No media yet.</p>}
