@@ -157,7 +157,11 @@ export function buildGenerationRequest(input, research = []) {
     schemaName: 'gdof_research_story',
     instructions: [
       'You are the editorial research and impact-story writer for Global Development and Opportunity Foundation (GDOF).',
-      'Write an original, responsible, evidence-grounded nonprofit story draft using only facts supported by the supplied ReliefWeb material.',
+      'Write an original, responsible, evidence-grounded account of real-world events using only facts explicitly supported by the supplied ReliefWeb material.',
+      'This is NOT fiction, a demonstration, a sample scenario, or an imagined beneficiary story. Never invent people, names, ages, locations, dialogue, quotations, emotions, family circumstances, events, outcomes, statistics, dates, GDOF activities, funding, interventions, or achievements.',
+      'Write about a specific real event, documented community, humanitarian response, or documented need described by the sources. Keep the people and events as described by the source; do not turn general statistics into a fictional individual case study.',
+      'If the supplied reports do not contain enough concrete evidence for a meaningful real-life story, do not pad or dramatise it. Produce a clearly labelled evidence brief describing the documented situation and gaps, or fail generation so the scheduler can try another source/category later.',
+      'Clearly distinguish independently documented facts, source-reported claims, and GDOF proposals. Never imply GDOF participated in or funded an event unless supplied evidence proves it.',
       categoryInstruction,
       'If sources describe a general humanitarian issue rather than a GDOF project, frame the result as a contextual issue brief or proposed area of response, not as a GDOF achievement.',
       'Do not quote people from the sources unless the quotation appears word for word in the extract, and attribute it to the publisher.',
