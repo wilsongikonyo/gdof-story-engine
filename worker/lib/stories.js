@@ -115,7 +115,7 @@ export function buildGenerationRequest(input, research = []) {
     const testimonies = text(input.testimonies, 20000);
     const writingIntention = text(input.writing_intention, 3000);
     const testimonyConsent = input.testimony_consent === true;
-    if (brief.length < 10) throw new HttpError(400, 'For manual mode, provide at least a few words describing the real GDOF activity.');
+    if (brief.length < 30) throw new HttpError(400, 'For manual mode, provide a factual brief of at least 30 characters describing the real GDOF activity.');
     if (sourceMaterial.length < 20) throw new HttpError(400, 'For manual mode, provide source material or verification evidence of at least 20 characters.');
 
     const testimonyRules = testimonies
