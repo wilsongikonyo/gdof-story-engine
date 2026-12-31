@@ -1,6 +1,7 @@
 import { CATEGORIES, CATEGORY_SLUGS } from '../../shared/categories.js';
 import { HttpError, requiredEnv, text } from './http.js';
-import { DEFAULT_MODEL, createResponse, parseJsonOutput } from './openai.js';
+import { DEFAULT_MODEL, openaiBase } from './openai.js';
+import { assertTaskConfigured, checkAiProviders, runAiTask } from './ai/index.js';
 import { supabaseRequest } from './supabase.js';
 
 const STORY_FIELDS = {
@@ -162,10 +163,16 @@ export function buildGenerationRequest(input, research = []) {
   };
 }
 
+// Manual briefs can contain testimonies and personal details, so they are a
+// separate AI task (drafting) from ReliefWeb research, each with its own
+// administrator-approved providers.
+export const generationTask = (mode) => (mode === 'manual' ? 'drafting' : 'research');
+
 export async function generateStory(env, input = {}) {
-  requiredEnv(env, ['OPENAI_API_KEY', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']);
+  requiredEnv(env, ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']);
   const mode = String(input.generation_mode || input.mode || 'ai').toLowerCase();
   const referenceUrl = validUrlOrNull(input.external_reference_url);
+  assertTaskConfigured(env, generationTask(mode));
 
   let research = [];
   if (mode !== 'manual') {
@@ -175,14 +182,15 @@ export async function generateStory(env, input = {}) {
   }
 
   const request = buildGenerationRequest(input, research);
-  const responseData = await createResponse(env, {
+  const ai = await runAiTask(env, generationTask(request.generationMode === 'manual' ? 'manual' : mode), {
     instructions: request.instructions,
-    input: request.input,
-    max_output_tokens: 3200,
-    text: { format: { type: 'json_schema', name: request.schemaName, strict: true, schema: request.schema } },
+    text: request.input,
+    schema: request.schema,
+    schemaName: request.schemaName,
+    maxOutputTokens: 3200,
   });
 
-  const draft = parseJsonOutput(responseData);
+  const draft = ai.data;
   const category = CATEGORIES.find((item) => item.slug === draft.category_slug);
   if (!category) throw new HttpError(502, 'The AI service returned an unsupported category.');
   if (!text(draft.title, 300) || !text(draft.full_story, 100000)) throw new HttpError(502, 'The AI service returned an empty story. Try again.');
@@ -218,6 +226,8 @@ export async function generateStory(env, input = {}) {
     source_count: research.length,
     verification_notes: storyRecord.verification_notes || null,
     source_notes: storyRecord.source_notes || null,
+    // Internal: recorded in the admin audit log, never returned to callers.
+    ai: { provider: ai.provider, model: ai.model, fallback_used: ai.fallback_used },
   };
 }
 
@@ -232,7 +242,7 @@ export async function checkAiServices(env) {
     result.openai.message = 'OPENAI_API_KEY is not set on the Worker.';
   } else {
     try {
-      const base = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+      const base = openaiBase(env);
       const response = await fetch(base + '/models/' + encodeURIComponent(model), {
         headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY }, signal: AbortSignal.timeout(15000),
       });
@@ -245,6 +255,8 @@ export async function checkAiServices(env) {
       result.openai.message = 'OpenAI did not respond.';
     }
   }
+
+  result.providers = await checkAiProviders(env);
 
   if (!env.RELIEFWEB_APPNAME) {
     result.reliefweb.message = 'RELIEFWEB_APPNAME is not set. Research mode is unavailable; manual briefs still work.';

@@ -2,12 +2,12 @@
 // storage policies; only this Worker (service role) reads or writes them.
 // Every editor action is authorised by PostgreSQL: the Worker calls database
 // functions with the editor's own access token.
-import { HttpError, UUID_RE, bearerToken, clientIp, json, readJson, requiredEnv, text } from './http.js';
+import { HttpError, UUID_RE, bearerToken, clientIp, json, readJson, text } from './http.js';
 import { bytesToBase64 } from './crypto.js';
 import { requireEditor } from './auth.js';
 import { enforceRateLimit } from './ratelimit.js';
 import { jwtClaims, serviceRpc, storageRequest, supabaseBase, userRpc } from './supabase.js';
-import { createResponse, parseJsonOutput } from './openai.js';
+import { assertTaskConfigured, runAiTask } from './ai/index.js';
 
 export const MEDIA_BUCKET = 'story-media';
 export const MEDIA_TYPES = {
@@ -155,13 +155,13 @@ export async function removeStoryMedia(request, env) {
 }
 
 export async function suggestMediaCaption(request, env) {
-  requiredEnv(env, ['OPENAI_API_KEY']);
+  assertTaskConfigured(env, 'captioning');
   const token = bearerToken(request);
   const body = (await readJson(request)) || {};
   const file = await editorMediaFile(env, token, body.media_id);
   if (!file.mime_type.startsWith('image/')) throw new HttpError(409, 'AI suggestions are only available for images. Write the video description yourself.');
   if (!['DRAFT', 'PENDING_APPROVAL', 'REJECTED'].includes(file.story_status)) {
-    // Checked before anything is sent to OpenAI.
+    // Checked before anything is sent to an AI provider.
     throw new HttpError(409, 'Media can only change while the story is DRAFT, PENDING_APPROVAL or REJECTED.');
   }
   await enforceRateLimit(env, 'ai_caption', jwtClaims(token).sub || clientIp(request));
@@ -169,7 +169,7 @@ export async function suggestMediaCaption(request, env) {
   const download = await storageRequest(env, 'object/' + objectPath(file.storage_path));
   const bytes = new Uint8Array(await download.arrayBuffer());
 
-  const responseData = await createResponse(env, {
+  const ai = await runAiTask(env, 'captioning', {
     instructions: [
       'You write image captions and alt text for Global Development and Opportunity Foundation (GDOF) nonprofit stories.',
       'Describe only what is visible. Do not identify, name or guess the identity, age, health, ethnicity, religion or circumstances of any person.',
@@ -178,17 +178,13 @@ export async function suggestMediaCaption(request, env) {
       'caption: one short sentence suitable under the image. alt_text: a concise, factual description for screen readers (under 200 characters).',
       'This is a suggestion that an editor will review.',
     ].join('\n'),
-    input: [{
-      role: 'user',
-      content: [
-        { type: 'input_text', text: 'Suggest a caption and alt text for this story image.' },
-        { type: 'input_image', image_url: 'data:' + file.mime_type + ';base64,' + bytesToBase64(bytes) },
-      ],
-    }],
-    max_output_tokens: 400,
-    text: { format: { type: 'json_schema', name: 'gdof_image_caption', strict: true, schema: MEDIA_CAPTION_SCHEMA } },
+    text: 'Suggest a caption and alt text for this story image.',
+    image: { mimeType: file.mime_type, base64: bytesToBase64(bytes) },
+    schema: MEDIA_CAPTION_SCHEMA,
+    schemaName: 'gdof_image_caption',
+    maxOutputTokens: 400,
   });
-  const suggestion = parseJsonOutput(responseData);
+  const suggestion = ai.data;
   const clean = { caption: text(suggestion.caption, 1000), alt_text: text(suggestion.alt_text, 1000) };
 
   await userRpc(env, token, 'save_media_ai_suggestion', {

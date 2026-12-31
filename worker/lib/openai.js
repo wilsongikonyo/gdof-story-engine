@@ -1,4 +1,13 @@
 import { HttpError, requiredEnv } from './http.js';
+import { MAX_AI_RESPONSE_BYTES, providerBase } from './ai/transport.js';
+import { readCapped } from './ssrf.js';
+
+// Official address; OPENAI_BASE_URL is honoured only for a local test server.
+export const openaiBase = (env) => providerBase(env, 'OPENAI_BASE_URL', 'https://api.openai.com/v1');
+
+// Tags an error with the kind the multi-provider runner uses to decide
+// whether another approved provider may be tried (see ai/errors.js).
+const tagged = (error, aiKind) => Object.assign(error, { aiKind });
 
 const RETRYABLE = new Set([408, 409, 429, 500, 502, 503, 504]);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -17,7 +26,7 @@ function retryAfterMs(response, attempt) {
 // the API key never appears in them.
 export async function createResponse(env, body, { retries = 2, timeoutMs = 90000, sleepFn = sleep } = {}) {
   requiredEnv(env, ['OPENAI_API_KEY']);
-  const base = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const base = openaiBase(env);
   let lastStatus = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -28,6 +37,7 @@ export async function createResponse(env, body, { retries = 2, timeoutMs = 90000
         headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY, 'content-type': 'application/json' },
         body: JSON.stringify({ model: env.OPENAI_MODEL || DEFAULT_MODEL, store: false, ...body }),
         signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'manual',
       });
     } catch (error) {
       lastStatus = error?.name === 'TimeoutError' ? 'timeout' : 'network';
@@ -36,10 +46,17 @@ export async function createResponse(env, body, { retries = 2, timeoutMs = 90000
       break;
     }
 
-    const data = await response.json().catch(() => ({}));
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw tagged(new HttpError(502, 'The AI service redirected the request (' + response.status + '); redirects are not followed.'), 'misconfigured');
+    }
+    const raw = await readCapped(response, MAX_AI_RESPONSE_BYTES).catch(() => '');
+    if (raw === null) throw tagged(new HttpError(502, 'The AI service sent a response larger than the Worker accepts.'), 'bad_output');
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     if (response.ok) {
       if (data.status === 'incomplete') {
-        throw new HttpError(502, 'The AI response was cut off before it finished. Try a shorter brief or try again.');
+        throw tagged(new HttpError(502, 'The AI response was cut off before it finished. Try a shorter brief or try again.'), 'incomplete');
       }
       return data;
     }
@@ -47,21 +64,22 @@ export async function createResponse(env, body, { retries = 2, timeoutMs = 90000
     lastStatus = response.status;
     console.warn('OpenAI responded ' + response.status + ', attempt ' + (attempt + 1) + ':', data?.error?.code || data?.error?.type || '');
     if (response.status === 401 || response.status === 403) {
-      throw new HttpError(502, 'The AI service refused the server credentials. An administrator must check OPENAI_API_KEY.');
+      throw tagged(new HttpError(502, 'The AI service refused the server credentials. An administrator must check OPENAI_API_KEY.'), 'auth');
     }
     if (response.status === 429 && data?.error?.code === 'insufficient_quota') {
-      throw new HttpError(503, 'The AI service quota is used up. An administrator must check the OpenAI account billing.');
+      throw tagged(new HttpError(503, 'The AI service quota is used up. An administrator must check the OpenAI account billing.'), 'quota');
     }
     if (!RETRYABLE.has(response.status)) {
-      throw new HttpError(502, 'The AI service rejected the request: ' + String(data?.error?.message || response.status).slice(0, 300));
+      throw tagged(new HttpError(502, 'The AI service rejected the request: ' + String(data?.error?.message || response.status).slice(0, 300)),
+        response.status === 404 ? 'not_found' : 'bad_request');
     }
     if (attempt < retries) await sleepFn(retryAfterMs(response, attempt));
   }
 
   if (lastStatus === 429) {
-    throw new HttpError(503, 'The AI service is busy (rate limited). Wait a few minutes and try again.', { 'retry-after': '60' });
+    throw tagged(new HttpError(503, 'The AI service is busy (rate limited). Wait a few minutes and try again.', { 'retry-after': '60' }), 'rate_limited');
   }
-  throw new HttpError(503, 'The AI service is temporarily unavailable (' + lastStatus + '). Try again in a few minutes.', { 'retry-after': '60' });
+  throw tagged(new HttpError(503, 'The AI service is temporarily unavailable (' + lastStatus + '). Try again in a few minutes.', { 'retry-after': '60' }), 'unavailable');
 }
 
 export function extractOutputText(response) {
@@ -70,10 +88,10 @@ export function extractOutputText(response) {
     if (item.type !== 'message') continue;
     for (const content of item.content || []) {
       if (content.type === 'output_text' && content.text) return content.text;
-      if (content.type === 'refusal') throw new HttpError(422, 'The AI model declined this request. Review the material and try again.');
+      if (content.type === 'refusal') throw tagged(new HttpError(422, 'The AI model declined this request. Review the material and try again.'), 'refusal');
     }
   }
-  throw new HttpError(502, 'The AI service returned no text.');
+  throw tagged(new HttpError(502, 'The AI service returned no text.'), 'bad_output');
 }
 
 export function parseJsonOutput(response) {
@@ -81,6 +99,6 @@ export function parseJsonOutput(response) {
     return JSON.parse(extractOutputText(response));
   } catch (error) {
     if (error instanceof HttpError) throw error;
-    throw new HttpError(502, 'The AI service returned output that could not be read. Try again.');
+    throw tagged(new HttpError(502, 'The AI service returned output that could not be read. Try again.'), 'bad_output');
   }
 }
