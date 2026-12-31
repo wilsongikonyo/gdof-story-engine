@@ -113,8 +113,9 @@ export function buildGenerationRequest(input, research = []) {
     const brief = text(input.brief || input.story_brief, 20000);
     const sourceMaterial = text(input.source_material || input.sources, 30000);
     const testimonies = text(input.testimonies, 20000);
+    const writingIntention = text(input.writing_intention, 3000);
     const testimonyConsent = input.testimony_consent === true;
-    if (brief.length < 30) throw new HttpError(400, 'For manual mode, provide a factual brief of at least 30 characters.');
+    if (brief.length < 10) throw new HttpError(400, 'For manual mode, provide at least a few words describing the real GDOF activity.');
     if (sourceMaterial.length < 20) throw new HttpError(400, 'For manual mode, provide source material or verification evidence of at least 20 characters.');
 
     const testimonyRules = testimonies
@@ -129,7 +130,8 @@ export function buildGenerationRequest(input, research = []) {
       schemaName: 'gdof_manual_story',
       instructions: [
         'You are the editorial writer for Global Development and Opportunity Foundation (GDOF).',
-        'Turn the administrator-supplied factual brief into a clear, dignified, compelling nonprofit story draft.',
+        'Turn the administrator-supplied rough notes or partial draft into a complete, clear, dignified, compelling nonprofit blog/story. The supplied writing intention controls tone, audience, emphasis and structure, but never overrides factual evidence.',
+        'Expand short notes into a well-structured article only by adding context, transitions and explanation supported by the evidence. Do not add unsupported facts to make it longer.',
         'Use only facts in the brief, source material and testimonies.',
         ...SAFETY_RULES,
         ...testimonyRules,
