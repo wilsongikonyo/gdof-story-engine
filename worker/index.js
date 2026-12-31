@@ -6,6 +6,8 @@ import { corsHeaders, withCors } from './lib/cors.js';
 import { authenticateAdmin, recordAdminAction } from './lib/auth.js';
 import { enforceRateLimit } from './lib/ratelimit.js';
 import { checkAiServices, generateStory } from './lib/stories.js';
+import { serviceRpc } from './lib/supabase.js';
+import { CATEGORIES } from '../shared/categories.js';
 import {
   assertLegacyConfigured, deliverLegacy, deliverWebsiteStories, deliverySummary,
   publishDueStories, runScheduledWork,
@@ -140,7 +142,40 @@ export default {
   },
 
   async scheduled(_controller, env, ctx) {
-    const work = runScheduledWork(env).then((report) => console.log('Scheduled run:', JSON.stringify(report)));
+    const work = (async () => {
+      const report = await runScheduledWork(env);
+      try {
+        const slots = await serviceRpc(env, 'claim_story_generation_slot');
+        const slot = Array.isArray(slots) ? slots[0] : null;
+        if (slot?.category_slug) {
+          const category = CATEGORIES.find((item) => item.slug === slot.category_slug);
+          if (!category) throw new Error('Scheduler returned an unsupported category.');
+          const result = await generateStory(env, {
+            generation_mode: 'research',
+            category_slug: category.slug,
+            research_query: category.name + ' humanitarian development programme evidence reports',
+          });
+          const story = result.story;
+          if (!story?.id || story.status !== 'PENDING_APPROVAL') {
+            throw new Error('The generator did not save a pending-approval draft.');
+          }
+          report.automatic_draft = {
+            status: 'created',
+            slot: slot.slot_number,
+            category: category.slug,
+            story_id: story.id,
+            approval_status: story.status,
+            source_count: result.source_count || 0,
+          };
+        } else {
+          report.automatic_draft = { status: 'not_due' };
+        }
+      } catch (error) {
+        report.automatic_draft = { status: 'failed', error: String(error.message || error).slice(0, 300) };
+        console.error('Automatic story generation failed:', error.message);
+      }
+      console.log('Scheduled run:', JSON.stringify(report));
+    })();
     if (ctx?.waitUntil) ctx.waitUntil(work);
     await work;
   },
