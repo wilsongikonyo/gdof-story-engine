@@ -195,7 +195,94 @@ export async function suggestMediaCaption(request, env) {
   return json({ message: 'Suggestion saved. An editor must accept or edit it before approval.', suggestion: clean });
 }
 
-export async function mediaPreviewUrl(request, env) {
+
+const REFINED_STORY_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    title: { type: 'string' }, summary: { type: 'string' }, full_story: { type: 'string' },
+    verification_notes: { type: 'string' },
+  },
+  required: ['title', 'summary', 'full_story', 'verification_notes'],
+};
+
+// Refine an editor's existing draft using its attached photographs. Videos are
+// retained as source media, but are not claimed to have been visually analysed.
+export async function refineStoryWithMedia(request, env) {
+  assertTaskConfigured(env, 'drafting');
+  const token = bearerToken(request);
+  const body = (await readJson(request)) || {};
+  const storyId = String(body.story_id || '');
+  if (!UUID_RE.test(storyId)) throw new HttpError(400, 'A valid story_id is required.');
+  const brief = text(body.brief, 20000);
+  const evidence = text(body.source_material, 30000);
+  const intention = text(body.writing_intention, 3000);
+  const mediaIds = Array.isArray(body.media_ids) ? [...new Set(body.media_ids.map(String))].slice(0, 8) : [];
+  if (brief.length < 10) throw new HttpError(400, 'Provide at least a few words of real draft notes.');
+  if (evidence.length < 20) throw new HttpError(400, 'Provide verification evidence of at least 20 characters.');
+  if (!mediaIds.length) throw new HttpError(400, 'Attach at least one photograph or video before refining.');
+
+  const actorId = await requireEditor(env, token);
+  await enforceRateLimit(env, 'generate', actorId || clientIp(request));
+  const images = [];
+  const videos = [];
+  for (const id of mediaIds) {
+    if (!UUID_RE.test(id)) throw new HttpError(400, 'One of the media IDs is invalid.');
+    const rows = await userRpc(env, token, 'get_media_file', { p_media_id: id });
+    const file = Array.isArray(rows) ? rows[0] : null;
+    if (!file || file.story_id !== storyId) throw new HttpError(404, 'An attached media file was not found for this story.');
+    if (!['DRAFT', 'PENDING_APPROVAL', 'REJECTED'].includes(file.story_status)) throw new HttpError(409, 'Only editable stories can be refined.');
+    if (file.mime_type.startsWith('video/')) { videos.push(file.original_filename || 'Uploaded video'); continue; }
+    const download = await storageRequest(env, 'object/' + objectPath(file.storage_path));
+    const bytes = new Uint8Array(await download.arrayBuffer());
+    const vision = await runAiTask(env, 'captioning', {
+      instructions: [
+        'Describe only directly visible content in this photograph for a nonprofit editorial team.',
+        'Do not identify people or infer identity, age, health, ethnicity, religion, location, date, programme participation, emotions or outcomes.',
+        'Do not repeat visible personal data. Distinguish visible details from uncertainty.',
+        'Return a concise factual visual description and a suggested caption. Both are editorial suggestions, not verified story facts.',
+      ].join('\\n'),
+      text: 'Describe the photograph for internal editorial use.',
+      image: { mimeType: file.mime_type, base64: bytesToBase64(bytes) },
+      schema: MEDIA_CAPTION_SCHEMA, schemaName: 'gdof_image_caption', maxOutputTokens: 400,
+    });
+    images.push({ filename: file.original_filename || 'Uploaded photograph', description: text(vision.data.alt_text, 1000), caption: text(vision.data.caption, 1000) });
+  }
+
+  const ai = await runAiTask(env, 'drafting', {
+    instructions: [
+      'You are GDOF’s careful nonprofit editor. Turn the supplied rough notes into a complete, engaging blog in accordance with the editor’s writing intention.',
+      'Use only the supplied factual notes and verification evidence. Image descriptions are visual observations only, not proof of who, where, when, why, programme participation or impact.',
+      'Do not invent beneficiaries, names, quotes, dates, places, activities, funding, outcomes, statistics, consent or any missing facts.',
+      'Do not identify or infer personal attributes of people in photographs. Do not claim to have watched or analysed video files; video filenames are provided only as a reminder for human review.',
+      'If evidence is insufficient, clearly state gaps in verification_notes and do not fill them with plausible detail.',
+      'Write a specific headline, 2-3 sentence summary and a well-structured blog. Respect privacy and use people-first language.',
+      'The result is a draft only. It must remain unpublished pending human editorial review.',
+    ].join('\\n'),
+    text: 'ROUGH DRAFT / NOTES:\\n' + brief + '\\n\\nVERIFICATION EVIDENCE:\\n' + evidence
+      + '\\n\\nEDITOR WRITING INTENTION:\\n' + (intention || 'Write a warm, professional, factual GDOF blog.')
+      + '\\n\\nAI-OBSERVED PHOTOGRAPH DETAILS (visual observations only):\\n' + JSON.stringify(images)
+      + '\\n\\nUPLOADED VIDEOS (not visually analysed; editor must review):\\n' + JSON.stringify(videos),
+    schema: REFINED_STORY_SCHEMA, schemaName: 'gdof_refined_story', maxOutputTokens: 3200,
+  });
+
+  const snapshot = await userRpc(env, token, 'save_story_refinement_version', {
+    p_story_id: storyId, p_original_brief: brief, p_source_material: evidence,
+    p_writing_intention: intention, p_media_ids: mediaIds,
+    p_ai_result: ai.data,
+  });
+  const updated = await userRpc(env, token, 'update_story_draft', {
+    p_id: storyId, p_title: text(ai.data.title, 300), p_summary: text(ai.data.summary, 2000),
+    p_full_story: text(ai.data.full_story, 100000), p_category_slug: body.category_slug,
+    p_external_reference_url: text(body.external_reference_url, 2000) || null,
+  });
+  return json({
+    message: 'Refined draft saved for editorial review. Original notes and AI output were versioned.',
+    story_id: storyId, status: updated, refinement_version_id: snapshot,
+    image_count: images.length, video_count: videos.length,
+    image_suggestions: images, video_notice: videos.length ? 'Videos were retained but not visually analysed. Review them manually and add descriptions.' : null,
+  });
+}
+\nexport async function mediaPreviewUrl(request, env) {
   const token = bearerToken(request);
   const body = (await readJson(request)) || {};
   const file = await editorMediaFile(env, token, body.media_id);
