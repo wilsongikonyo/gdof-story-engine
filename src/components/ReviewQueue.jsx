@@ -165,6 +165,24 @@ function StoryPanel({ story, onChanged }) {
           {story.summary && <p className="text-slate-600 italic mt-2">{story.summary}</p>}
           <div className="text-slate-700 text-sm leading-7 whitespace-pre-line mt-4 max-h-[32rem] overflow-y-auto">{story.full_story}</div>
           {story.external_reference_url && <p className="text-xs break-all mt-3 text-slate-500">Reference: {story.external_reference_url}</p>}
+          {Array.isArray(story.media) && story.media.some((item) => item.type === 'source_image') && (
+            <section className="mt-6 border-t border-slate-200 pt-4 space-y-3" aria-label="Research source images">
+              <h4 className="font-semibold text-sm">Images from research sources</h4>
+              <p className="text-xs text-slate-500">These images are supplied by the original publishers. Review copyright and usage permissions before publication; images are not copied into GDOF ownership.</p>
+              <div className="grid sm:grid-cols-2 gap-3">
+                {story.media.filter((item) => item.type === 'source_image').map((item, index) => (
+                  <figure key={item.url + index} className="border border-slate-200 rounded-lg p-2 space-y-2">
+                    <a href={item.url} target="_blank" rel="noopener noreferrer nofollow">
+                      <img src={item.url} alt={item.caption || 'Image supplied by research publisher'} loading="lazy" className="w-full max-h-64 object-contain rounded bg-slate-50" />
+                    </a>
+                    {item.caption && <figcaption className="text-xs text-slate-700">{item.caption}</figcaption>}
+                    <p className="text-xs text-slate-500">Copyright: {item.copyright || 'Not specified by source'}</p>
+                    <a href={item.source_url} target="_blank" rel="noopener noreferrer nofollow" className="text-xs text-emerald-800 hover:underline">Original report: {item.source_title}</a>
+                  </figure>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
 

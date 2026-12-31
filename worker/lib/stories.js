@@ -66,7 +66,7 @@ export async function getResearch(env, queryText) {
         query: { value: text(queryText, 300) || 'humanitarian development food security education livelihoods community' },
         limit: 8,
         profile: 'list',
-        fields: { include: ['body', 'date.created', 'theme.name', 'format.name'] },
+        fields: { include: ['body', 'date.created', 'theme.name', 'format.name', 'primary_country.name', 'country.name', 'source.name', 'image.url', 'image.url-large', 'image.url-small', 'image.caption', 'image.copyright', 'image.filename'] },
         sort: ['date.created:desc'],
         slim: 1,
       }),
@@ -91,10 +91,17 @@ export async function getResearch(env, queryText) {
       title: fields.title || '',
       url: fields.url || ('https://reliefweb.int/node/' + item.id),
       date: fields.date?.created || '',
-      country: (fields.primary_country || fields.country || []).name || '',
-      source: Array.isArray(fields.source) ? fields.source.map((source) => source.name).join(', ') : '',
+      country: (Array.isArray(fields.primary_country) ? fields.primary_country[0]?.name : fields.primary_country?.name)
+        || (Array.isArray(fields.country) ? fields.country[0]?.name : fields.country?.name) || '',
+      source: Array.isArray(fields.source) ? fields.source.map((source) => source.name).filter(Boolean).join(', ') : '',
       themes: Array.isArray(fields.theme) ? fields.theme.map((theme) => theme.name) : [],
       body: String(fields.body || '').slice(0, 9000),
+      images: (Array.isArray(fields.image) ? fields.image : fields.image ? [fields.image] : []).map((image) => ({
+        url: image['url-large'] || image.url || image['url-small'] || '',
+        caption: image.caption || '',
+        copyright: image.copyright || '',
+        filename: image.filename || '',
+      })).filter((image) => /^https:\/\//i.test(image.url)),
     };
   }).filter((item) => item.title && item.url);
 }
@@ -106,8 +113,9 @@ export function buildGenerationRequest(input, research = []) {
     const brief = text(input.brief || input.story_brief, 20000);
     const sourceMaterial = text(input.source_material || input.sources, 30000);
     const testimonies = text(input.testimonies, 20000);
+    const writingIntention = text(input.writing_intention, 3000);
     const testimonyConsent = input.testimony_consent === true;
-    if (brief.length < 30) throw new HttpError(400, 'For manual mode, provide a factual brief of at least 30 characters.');
+    if (brief.length < 30) throw new HttpError(400, 'For manual mode, provide a factual brief of at least 30 characters describing the real GDOF activity.');
     if (sourceMaterial.length < 20) throw new HttpError(400, 'For manual mode, provide source material or verification evidence of at least 20 characters.');
 
     const testimonyRules = testimonies
@@ -122,13 +130,15 @@ export function buildGenerationRequest(input, research = []) {
       schemaName: 'gdof_manual_story',
       instructions: [
         'You are the editorial writer for Global Development and Opportunity Foundation (GDOF).',
-        'Turn the administrator-supplied factual brief into a clear, dignified, compelling nonprofit story draft.',
+        'Turn the administrator-supplied rough notes or partial draft into a complete, clear, dignified, compelling nonprofit blog/story. The supplied writing intention controls tone, audience, emphasis and structure, but never overrides factual evidence.',
+        'Expand short notes into a well-structured article only by adding context, transitions and explanation supported by the evidence. Do not add unsupported facts to make it longer.',
         'Use only facts in the brief, source material and testimonies.',
         ...SAFETY_RULES,
         ...testimonyRules,
         'verification_notes must list what was supplied, every quotation used and its source, what remains unverified, any privacy or consent concerns, and what an editor must check before publication.',
       ].join('\n'),
-      input: 'FACTUAL BRIEF:\n' + brief
+      input: 'FACTUAL BRIEF / ROUGH NOTES:\n' + brief
+        + '\n\nWRITING INTENTION (tone, audience, emphasis and format):\n' + (writingIntention || 'Write a clear, engaging nonprofit blog in a warm, professional and respectful tone.')
         + '\n\nSOURCE MATERIAL / VERIFICATION EVIDENCE:\n' + sourceMaterial
         + '\n\nTESTIMONIES (' + (testimonyConsent ? 'consent to quote recorded' : 'no consent to quote') + '):\n' + (testimonies || 'None supplied')
         + '\n\nOPTIONAL REFERENCE URL:\n' + (text(input.external_reference_url, 2000) || 'Not supplied'),
@@ -211,14 +221,10 @@ export async function generateStory(env, input = {}) {
     title: text(draft.title, 300),
     summary: text(draft.summary, 2000),
     full_story: String(draft.full_story).slice(0, 100000),
-    media: research.map((item) => ({
-      type: 'source',
-      title: item.title,
-      url: item.url,
-      published_at: item.date || null,
-      publisher: item.source || null,
-      country: item.country || null,
-    })),
+    media: research.flatMap((item) => [
+      { type: 'source', title: item.title, url: item.url, published_at: item.date || null, publisher: item.source || null, country: item.country || null },
+      ...(item.images || []).map((image) => ({ type: 'source_image', url: image.url, caption: image.caption, copyright: image.copyright, filename: image.filename, source_title: item.title, source_url: item.url, publisher: item.source || null })),
+    ]),
     external_reference_url: referenceUrl || research[0]?.url || null,
     status: 'PENDING_APPROVAL',
   };
