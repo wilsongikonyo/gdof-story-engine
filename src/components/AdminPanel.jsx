@@ -49,6 +49,7 @@ function GenerationStudio() {
   const [mode, setMode] = useState('manual');
   const [researchQuery, setResearchQuery] = useState('');
   const [brief, setBrief] = useState('');
+  const [writingIntention, setWritingIntention] = useState('');
   const [sources, setSources] = useState('');
   const [testimonies, setTestimonies] = useState('');
   const [testimonyConsent, setTestimonyConsent] = useState(false);
@@ -65,7 +66,7 @@ function GenerationStudio() {
     setResult(null);
     try {
       const payload = mode === 'manual'
-        ? { generation_mode: 'manual', brief, source_material: sources, testimonies, testimony_consent: testimonyConsent, external_reference_url: referenceUrl }
+        ? { generation_mode: 'manual', brief, writing_intention: writingIntention, source_material: sources, testimonies, testimony_consent: testimonyConsent, external_reference_url: referenceUrl }
         : { generation_mode: 'ai', research_query: researchQuery };
       const data = await adminRequest('generate_now', payload);
       setResult(data.story);
@@ -82,7 +83,7 @@ function GenerationStudio() {
       <div>
         <h3 className="font-bold flex items-center gap-2"><Sparkles size={18} aria-hidden="true" /> Story Generation Studio</h3>
         <p className="text-xs text-slate-500 mt-1">
-          The AI writes only from what you supply. It is told never to invent people, quotes, figures or outcomes. Every draft goes to editorial review.
+          The AI writes only from what you supply. It is told never to invent people, quotes, figures or outcomes. Every draft goes to editorial review. You can start with a few words or rough sentences and tell the AI how you want the full story written.
         </p>
       </div>
       <ServiceCheck />
@@ -99,8 +100,12 @@ function GenerationStudio() {
         </Field>
       ) : (
         <>
-          <Field label="Factual brief" htmlFor="gen-brief" hint="At least 30 characters: what happened, where, when, which programme. No private details.">
+          <Field label="Factual brief" htmlFor="gen-brief" hint="A few words or rough sentences are enough. Describe the real GDOF activity; no private details.">
             <textarea id="gen-brief" value={brief} onChange={(e) => setBrief(e.target.value)} rows={5} className={inputClass} />
+          </Field>
+          <Field label="How should the AI write this story?" htmlFor="gen-intention" hint="Tell it your intention: turn notes into a full blog, make it inspiring but factual, focus on a programme, write for donors, keep it concise, etc.">
+            <textarea id="gen-intention" value={writingIntention} onChange={(e) => setWritingIntention(e.target.value)} rows={3} maxLength={3000}
+              placeholder="Example: Turn my few sentences into a complete, engaging GDOF blog. Keep a warm, professional tone and focus on the community impact. Do not invent details." className={inputClass} />
           </Field>
           <Field label="Source material / verification evidence" htmlFor="gen-sources" hint="At least 20 characters: reports, records, dates and who holds them.">
             <textarea id="gen-sources" value={sources} onChange={(e) => setSources(e.target.value)} rows={4} className={inputClass} />
