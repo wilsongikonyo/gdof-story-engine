@@ -137,7 +137,8 @@ export function buildGenerationRequest(input, research = []) {
         ...testimonyRules,
         'verification_notes must list what was supplied, every quotation used and its source, what remains unverified, any privacy or consent concerns, and what an editor must check before publication.',
       ].join('\n'),
-      input: 'FACTUAL BRIEF:\n' + brief
+      input: 'FACTUAL BRIEF / ROUGH NOTES:\n' + brief
+        + '\n\nWRITING INTENTION (tone, audience, emphasis and format):\n' + (writingIntention || 'Write a clear, engaging nonprofit blog in a warm, professional and respectful tone.')
         + '\n\nSOURCE MATERIAL / VERIFICATION EVIDENCE:\n' + sourceMaterial
         + '\n\nTESTIMONIES (' + (testimonyConsent ? 'consent to quote recorded' : 'no consent to quote') + '):\n' + (testimonies || 'None supplied')
         + '\n\nOPTIONAL REFERENCE URL:\n' + (text(input.external_reference_url, 2000) || 'Not supplied'),
