@@ -1,6 +1,6 @@
 import { CATEGORIES, CATEGORY_SLUGS } from '../../shared/categories.js';
 import { HttpError, requiredEnv, text } from './http.js';
-import { DEFAULT_MODEL } from './openai.js';
+import { DEFAULT_MODEL, openaiBase } from './openai.js';
 import { assertTaskConfigured, checkAiProviders, runAiTask } from './ai/index.js';
 import { supabaseRequest } from './supabase.js';
 
@@ -242,7 +242,7 @@ export async function checkAiServices(env) {
     result.openai.message = 'OPENAI_API_KEY is not set on the Worker.';
   } else {
     try {
-      const base = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+      const base = openaiBase(env);
       const response = await fetch(base + '/models/' + encodeURIComponent(model), {
         headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY }, signal: AbortSignal.timeout(15000),
       });

@@ -1,4 +1,26 @@
 import { RETRYABLE_KINDS, aiError } from './errors.js';
+import { isLocalTestMode, isLocalTestTarget, readCapped } from '../ssrf.js';
+
+// Largest provider answer the Worker will read (a draft is a few KB). A
+// larger body is refused rather than buffered, so a faulty or hostile
+// endpoint cannot exhaust the Worker's memory.
+export const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+// Provider base URL. The *_BASE_URL overrides exist only so local tests can
+// use a fake server: they are honoured only in local test mode (which itself
+// requires a local Supabase) and only for http://127.0.0.1 or localhost. In
+// production every provider uses its official address, so a stray setting
+// can never send credentials or story material anywhere else.
+export function providerBase(env, name, official) {
+  const raw = env[name];
+  if (raw && isLocalTestMode(env)) {
+    try {
+      const url = new URL(raw);
+      if (isLocalTestTarget(url, env)) return url.toString().replace(/\/$/, '');
+    } catch { /* fall through to the official address */ }
+  }
+  return official;
+}
 
 const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -14,13 +36,13 @@ function backoffMs(response, attempt) {
 // contain credentials (they are shown to editors).
 export async function requestJson({
   url, method = 'POST', headers = {}, body, label, classify,
-  retries = 2, timeoutMs = 90000, sleepFn = realSleep,
+  retries = 2, timeoutMs = 90000, sleepFn = realSleep, fetcher = (u, init) => fetch(u, init),
 }) {
   let last = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     let response;
     try {
-      response = await fetch(url, {
+      response = await fetcher(url, {
         method,
         headers: body === undefined ? headers : { 'content-type': 'application/json', ...headers },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -41,7 +63,10 @@ export async function requestJson({
       await response.body?.cancel().catch(() => {});
       throw aiError('misconfigured', label + ' redirected the request (' + response.status + '); redirects are not followed. An administrator must check the endpoint.');
     }
-    const data = await response.json().catch(() => ({}));
+    const raw = await readCapped(response, MAX_AI_RESPONSE_BYTES).catch(() => '');
+    if (raw === null) throw aiError('bad_output', label + ' sent a response larger than the Worker accepts.');
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     if (response.ok) return { data, response };
 
     const { kind, message } = classify(response.status, data);

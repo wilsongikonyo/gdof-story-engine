@@ -1,7 +1,5 @@
-import { createResponse, parseJsonOutput } from '../../openai.js';
+import { createResponse, openaiBase as base, parseJsonOutput } from '../../openai.js';
 import { dataUrl } from '../transport.js';
-
-const base = (env) => (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
 
 // OpenAI through the existing, tested Responses API client.
 export const openaiProvider = {

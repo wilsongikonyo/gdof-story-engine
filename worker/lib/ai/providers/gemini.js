@@ -1,8 +1,8 @@
 import { aiError } from '../errors.js';
-import { parseModelJson, requestJson } from '../transport.js';
+import { parseModelJson, providerBase, requestJson } from '../transport.js';
 
 const LABEL = 'Google Gemini';
-const base = (env) => (env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
+const base = (env) => providerBase(env, 'GEMINI_BASE_URL', 'https://generativelanguage.googleapis.com/v1beta');
 // The key goes in a header, never in the URL, so it cannot end up in request logs.
 const headers = (env) => ({ 'x-goog-api-key': env.GEMINI_API_KEY });
 const modelPath = (model) => '/models/' + encodeURIComponent(String(model).replace(/^models\//, ''));

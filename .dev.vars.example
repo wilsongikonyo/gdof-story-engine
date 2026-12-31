@@ -12,11 +12,11 @@ OPENAI_API_KEY=
 # that list it in AI_<TASK>_PROVIDERS. Keys are Worker secrets in production.
 # ANTHROPIC_API_KEY=
 # GEMINI_API_KEY=
-# Self-hosted OpenAI-compatible endpoint (Ollama, vLLM, LM Studio); HTTPS only
+# Self-hosted OpenAI-compatible model (Ollama, vLLM, LM Studio). Production uses
+# only the AI_COMPAT_VPC binding (Workers VPC, see AI_PROVIDERS.md).
+# AI_COMPAT_BASE_URL is honoured only in local test mode, for http://127.0.0.1.
 # AI_COMPAT_BASE_URL=
 # AI_COMPAT_API_KEY=
-# AI_COMPAT_ACCESS_CLIENT_ID=
-# AI_COMPAT_ACCESS_CLIENT_SECRET=
 
 # Optional shared secret for scripts calling admin routes (x-admin-secret).
 # Signed-in admins use their Supabase session instead.

@@ -1,4 +1,9 @@
 import { HttpError, requiredEnv } from './http.js';
+import { MAX_AI_RESPONSE_BYTES, providerBase } from './ai/transport.js';
+import { readCapped } from './ssrf.js';
+
+// Official address; OPENAI_BASE_URL is honoured only for a local test server.
+export const openaiBase = (env) => providerBase(env, 'OPENAI_BASE_URL', 'https://api.openai.com/v1');
 
 // Tags an error with the kind the multi-provider runner uses to decide
 // whether another approved provider may be tried (see ai/errors.js).
@@ -21,7 +26,7 @@ function retryAfterMs(response, attempt) {
 // the API key never appears in them.
 export async function createResponse(env, body, { retries = 2, timeoutMs = 90000, sleepFn = sleep } = {}) {
   requiredEnv(env, ['OPENAI_API_KEY']);
-  const base = (env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const base = openaiBase(env);
   let lastStatus = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -32,6 +37,7 @@ export async function createResponse(env, body, { retries = 2, timeoutMs = 90000
         headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY, 'content-type': 'application/json' },
         body: JSON.stringify({ model: env.OPENAI_MODEL || DEFAULT_MODEL, store: false, ...body }),
         signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'manual',
       });
     } catch (error) {
       lastStatus = error?.name === 'TimeoutError' ? 'timeout' : 'network';
@@ -40,7 +46,14 @@ export async function createResponse(env, body, { retries = 2, timeoutMs = 90000
       break;
     }
 
-    const data = await response.json().catch(() => ({}));
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
+      throw tagged(new HttpError(502, 'The AI service redirected the request (' + response.status + '); redirects are not followed.'), 'misconfigured');
+    }
+    const raw = await readCapped(response, MAX_AI_RESPONSE_BYTES).catch(() => '');
+    if (raw === null) throw tagged(new HttpError(502, 'The AI service sent a response larger than the Worker accepts.'), 'bad_output');
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     if (response.ok) {
       if (data.status === 'incomplete') {
         throw tagged(new HttpError(502, 'The AI response was cut off before it finished. Try a shorter brief or try again.'), 'incomplete');

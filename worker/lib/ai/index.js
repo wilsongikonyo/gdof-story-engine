@@ -104,6 +104,8 @@ export async function checkAiProviders(env) {
   const result = {};
   for (const [id, provider] of Object.entries(PROVIDERS)) {
     result[id] = { label: provider.label, configured: provider.configured(env), images: provider.supportsImages(env), tasks: {}, models: [] };
+    const notice = provider.notice?.(env);
+    if (notice) result[id].notice = notice;
   }
   const pairs = new Map();
   for (const task of Object.keys(AI_TASKS)) {
@@ -112,7 +114,9 @@ export async function checkAiProviders(env) {
       pairs.set(entry.provider + '\u0000' + entry.model, entry);
     }
   }
-  for (const { provider: id, model } of pairs.values()) {
+  // Checked in parallel (each has a 15 s limit), so one click cannot hold the
+  // request for minutes when many models are approved.
+  await Promise.all([...pairs.values()].map(async ({ provider: id, model }) => {
     const item = { model, ok: false, message: '' };
     if (!result[id].configured) item.message = 'Not configured (' + PROVIDERS[id].secrets.join(', ') + ' not set).';
     else {
@@ -127,6 +131,7 @@ export async function checkAiProviders(env) {
       }
     }
     result[id].models.push(item);
-  }
+  }));
+  for (const entry of Object.values(result)) entry.models.sort((x, y) => x.model.localeCompare(y.model));
   return result;
 }

@@ -1,56 +1,62 @@
 import { aiError } from '../errors.js';
-import { dataUrl, parseModelJson, requestJson } from '../transport.js';
-import { checkOutboundUrl, isLocalTestTarget, resolvePublicAddresses } from '../../ssrf.js';
+import { MAX_AI_RESPONSE_BYTES, dataUrl, parseModelJson, requestJson } from '../transport.js';
+import { isLocalTestMode, isLocalTestTarget, readCapped } from '../../ssrf.js';
 
 const LABEL = 'Self-hosted model';
 
-// The endpoint is a Worker secret, never an admin form field, so it cannot be
-// pointed at arbitrary addresses from the dashboard. It follows the same
-// rules as partner-website endpoints (ssrf.js): HTTPS on the standard port, a
-// public domain name (no IP address, no userinfo, no wildcard-DNS domain).
-// Plain HTTP to 127.0.0.1 is accepted only in local test mode, which itself
-// requires a local Supabase.
-export function compatBase(env) {
-  const raw = String(env.AI_COMPAT_BASE_URL || '').trim();
+// How the Worker reaches a self-hosted, OpenAI-compatible model server.
+//
+// Production: ONLY through a Cloudflare binding named AI_COMPAT_VPC (a Workers
+// VPC service that points at the model server through a Cloudflare Tunnel).
+// Requests then travel inside Cloudflare to the one target registered for
+// that service: there is no public DNS lookup to rebind and no public
+// endpoint to impersonate. A Worker cannot pin fetch() to a checked IP
+// address, so a public hostname would be only as trustworthy as whoever
+// controls its DNS (a DNS change could send testimonies, photographs and the
+// endpoint key to another server with a valid certificate). Public URLs are
+// therefore not used in production at all.
+//
+// Local tests: http://127.0.0.1 or localhost through AI_COMPAT_BASE_URL, only
+// in local test mode, which itself requires a local Supabase (ssrf.js), so it
+// can never be switched on against the hosted project.
+export function compatTransport(env) {
+  const binding = env.AI_COMPAT_VPC;
+  if (binding && typeof binding.fetch === 'function') {
+    const base = bindingBase(env.AI_COMPAT_VPC_BASE_URL);
+    if (!base) return null;
+    return { base, via: 'binding', fetcher: (url, init) => binding.fetch(url, init) };
+  }
+  if (env.AI_COMPAT_BASE_URL && isLocalTestMode(env)) {
+    let url;
+    try { url = new URL(String(env.AI_COMPAT_BASE_URL).trim()); } catch { return null; }
+    if (!isLocalTestTarget(url, env) || url.username || url.password || url.search || url.hash) return null;
+    return { base: url.toString().replace(/\/$/, ''), via: 'local', fetcher: (u, init) => fetch(u, init) };
+  }
+  return null;
+}
+
+// The URL path used through the binding. Its host only names the service
+// inside the private network (the binding decides where traffic goes), but
+// it must still be a plain http(s) URL with no credentials, query or fragment.
+function bindingBase(raw) {
   if (!raw) return null;
   let url;
-  try { url = checkOutboundUrl(raw, env); } catch { return null; }
-  if (url.search || url.hash) return null;
+  try { url = new URL(String(raw).trim()); } catch { return null; }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
   return url.toString().replace(/\/$/, '');
 }
 
-// Before each use: the domain must resolve only to public addresses, so a
-// DNS change cannot turn the endpoint into a path to an internal network.
-async function assertPublicEndpoint(env) {
-  const base = compatBase(env);
-  const url = new URL(base);
-  if (isLocalTestTarget(url, env)) return base;
-  try {
-    await resolvePublicAddresses(url.hostname.replace(/\.$/, ''), env);
-  } catch {
-    throw aiError('misconfigured', 'The self-hosted model endpoint does not resolve to a public address. An administrator must check AI_COMPAT_BASE_URL.');
-  }
-  return base;
-}
-
 function headers(env) {
-  const result = {};
-  if (env.AI_COMPAT_API_KEY) result.authorization = 'Bearer ' + env.AI_COMPAT_API_KEY;
-  // Cloudflare Access service token, for an endpoint published through Cloudflare Tunnel.
-  if (env.AI_COMPAT_ACCESS_CLIENT_ID && env.AI_COMPAT_ACCESS_CLIENT_SECRET) {
-    result['cf-access-client-id'] = env.AI_COMPAT_ACCESS_CLIENT_ID;
-    result['cf-access-client-secret'] = env.AI_COMPAT_ACCESS_CLIENT_SECRET;
-  }
-  return result;
+  return env.AI_COMPAT_API_KEY ? { authorization: 'Bearer ' + env.AI_COMPAT_API_KEY } : {};
 }
 
 function classify(status, data) {
   const code = data?.error?.code || data?.error?.type;
-  if (status === 401 || status === 403) return { kind: 'auth', message: 'The self-hosted model endpoint refused the server credentials. An administrator must check AI_COMPAT_API_KEY or the Access token.' };
-  if (status === 402 || code === 'insufficient_quota') return { kind: 'quota', message: 'The self-hosted model endpoint reports its quota is used up.' };
-  if (status === 404) return { kind: 'not_found', message: 'The configured self-hosted model is not available on the endpoint.' };
-  if (status === 429) return { kind: 'rate_limited', message: 'The self-hosted model endpoint is busy. Wait a few minutes and try again.' };
-  if (status === 408 || status === 409 || status >= 500) return { kind: 'unavailable', message: 'The self-hosted model endpoint is temporarily unavailable (' + status + ').' };
+  if (status === 401 || status === 403) return { kind: 'auth', message: 'The self-hosted model server refused the server credentials. An administrator must check AI_COMPAT_API_KEY.' };
+  if (status === 402 || code === 'insufficient_quota') return { kind: 'quota', message: 'The self-hosted model server reports its quota is used up.' };
+  if (status === 404) return { kind: 'not_found', message: 'The configured self-hosted model is not available on the server.' };
+  if (status === 429) return { kind: 'rate_limited', message: 'The self-hosted model server is busy. Wait a few minutes and try again.' };
+  if (status === 408 || status === 409 || status >= 500) return { kind: 'unavailable', message: 'The self-hosted model server is temporarily unavailable (' + status + ').' };
   return { kind: 'bad_request', message: 'The self-hosted model rejected the request: ' + String(data?.error?.message || status).slice(0, 300) };
 }
 
@@ -65,11 +71,18 @@ function jsonMode(env) {
 export const compatibleProvider = {
   id: 'compatible',
   label: LABEL,
-  secrets: ['AI_COMPAT_BASE_URL'],
-  configured: (env) => Boolean(compatBase(env)),
+  secrets: ['the AI_COMPAT_VPC binding and AI_COMPAT_VPC_BASE_URL'],
+  configured: (env) => Boolean(compatTransport(env)),
   supportsImages: (env) => env.AI_COMPAT_VISION === 'true',
+  // Shown in Admin's status check when a public URL was configured: it is
+  // ignored in production rather than silently trusted.
+  notice: (env) => (env.AI_COMPAT_BASE_URL && !compatTransport(env)
+    ? 'AI_COMPAT_BASE_URL is ignored outside local tests. Connect the model server through a Cloudflare Tunnel and the AI_COMPAT_VPC binding.'
+    : null),
 
   async generate(env, model, req, { timeoutMs, sleepFn, retries } = {}) {
+    const transport = compatTransport(env);
+    if (!transport) throw aiError('not_configured', 'The self-hosted model is not configured.');
     const mode = jsonMode(env);
     const system = mode === 'json_schema'
       ? req.instructions
@@ -86,9 +99,8 @@ export const compatibleProvider = {
     if (mode === 'json_schema') body.response_format = { type: 'json_schema', json_schema: { name: req.schemaName, strict: true, schema: req.schema } };
     if (mode === 'json_object') body.response_format = { type: 'json_object' };
 
-    const endpoint = await assertPublicEndpoint(env);
     const { data } = await requestJson({
-      url: endpoint + '/chat/completions', headers: headers(env), body,
+      url: transport.base + '/chat/completions', headers: headers(env), body, fetcher: transport.fetcher,
       label: LABEL, classify, timeoutMs, sleepFn, retries,
     });
     const choice = data.choices?.[0];
@@ -101,10 +113,12 @@ export const compatibleProvider = {
   },
 
   async checkModel(env, model) {
-    const endpoint = await assertPublicEndpoint(env);
-    const response = await fetch(endpoint + '/models', { headers: headers(env), signal: AbortSignal.timeout(15000), redirect: 'manual' });
+    const transport = compatTransport(env);
+    const response = await transport.fetcher(transport.base + '/models', { headers: headers(env), signal: AbortSignal.timeout(15000), redirect: 'manual' });
     if (!response.ok) { await response.body?.cancel().catch(() => {}); return response.status; }
-    const data = await response.json().catch(() => ({}));
+    const raw = await readCapped(response, MAX_AI_RESPONSE_BYTES).catch(() => null);
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     return (data.data || []).some((item) => item.id === model) ? 200 : 404;
   },
 };

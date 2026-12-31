@@ -1,8 +1,8 @@
 import { aiError } from '../errors.js';
-import { parseModelJson, requestJson } from '../transport.js';
+import { parseModelJson, providerBase, requestJson } from '../transport.js';
 
 const LABEL = 'Anthropic Claude';
-const base = (env) => (env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
+const base = (env) => providerBase(env, 'ANTHROPIC_BASE_URL', 'https://api.anthropic.com');
 const headers = (env) => ({ 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': env.ANTHROPIC_VERSION || '2026-10-21' });
 
 // Claude API errors: https://platform.claude.com/docs/en/api/errors

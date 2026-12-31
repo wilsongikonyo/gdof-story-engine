@@ -46,26 +46,49 @@ written to logs. Admin shows only whether each provider is configured.
 | OpenAI | `OPENAI_API_KEY` |
 | Anthropic Claude | `ANTHROPIC_API_KEY` |
 | Google Gemini | `GEMINI_API_KEY` (sent in a header, never in the URL) |
-| Self-hosted | `AI_COMPAT_BASE_URL` (must be `https://`), optional `AI_COMPAT_API_KEY`, optional `AI_COMPAT_ACCESS_CLIENT_ID` and `AI_COMPAT_ACCESS_CLIENT_SECRET` |
+| Self-hosted | The `AI_COMPAT_VPC` binding plus `AI_COMPAT_VPC_BASE_URL` (see below), and optionally `AI_COMPAT_API_KEY` |
 
 Add a secret with `npx.cmd wrangler secret put NAME --name gdof-story-engine-api`.
 
-**The self-hosted endpoint is a secret, not an admin setting,** so the dashboard
-cannot be used to point the Worker at another address. It follows the same
-rules as partner-website endpoints:
-- `https://` on the standard port, with a public domain name
-- no IP address, no `user:password@`, no `?query`
-- no `.local`, `.internal`, `.lan` or other private names
-- no wildcard-DNS services such as nip.io
-- before each use, the domain must resolve only to public addresses
-- redirects are never followed, by any provider, so a key cannot be forwarded elsewhere
+**In production, the other providers always use their official addresses.**
+The `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` and `GEMINI_BASE_URL` overrides
+are ignored in production. They work only for a local test server, and only in
+local test mode, which itself requires a local Supabase.
 
-An endpoint that breaks these rules is treated as not configured, and nothing is sent to it.
+## Self-hosted models: only through a Cloudflare binding
 
-Cloudflare Workers cannot reach a computer on a private network. Publish the
-model server through **Cloudflare Tunnel**, protect it with **Cloudflare Access**,
-and give the Worker an Access service token through the two `AI_COMPAT_ACCESS_*`
-secrets.
+A Cloudflare Worker cannot fix a connection to an IP address it has checked.
+`fetch()` always looks the name up again when it connects. So for a model
+server at a public address, a DNS change could send testimonies, photographs
+and the endpoint key to a different server, and nothing inside the Worker
+could reliably prevent it.
+
+For that reason:
+
+- **In production, a self-hosted model is reached only through a Workers VPC
+  binding named `AI_COMPAT_VPC`.** The binding sends traffic through a
+  Cloudflare Tunnel to the one service registered for it. There is no public
+  DNS lookup and no public endpoint.
+- **A public `AI_COMPAT_BASE_URL` is ignored in production.** Admin → Check AI
+  services says so. It is used only in local test mode, and only for
+  `http://127.0.0.1` or `localhost`.
+- **Redirects are never followed by any provider,** and answers larger than 2 MB are refused.
+
+Setting it up (Workers VPC is in **beta** at Cloudflare):
+
+1. Run `cloudflared` on the model server's network, and create a Cloudflare Tunnel.
+2. In Cloudflare, register the model server (for example `http://ollama.internal:11434`) as a **VPC Service** on that tunnel.
+3. Add the binding to `wrangler.toml` and set the path that requests use:
+   ```toml
+   [[vpc_services]]
+   binding = "AI_COMPAT_VPC"
+   service_id = "<the VPC service id>"
+
+   [vars]
+   AI_COMPAT_VPC_BASE_URL = "http://ollama.internal:11434/v1"
+   ```
+4. Optional: `AI_COMPAT_API_KEY`, if the model server checks a key.
+5. Approve it for tasks, for example `AI_RESEARCH_PROVIDERS = "compatible:llama3.1:8b"`.
 
 Other self-hosted options:
 - `AI_COMPAT_JSON_MODE`:
