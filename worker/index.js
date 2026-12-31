@@ -155,7 +155,46 @@ export default {
             category_slug: category.slug,
             research_query: category.name + ' humanitarian development programme evidence reports',
           });
-          report.automatic_draft = { status: 'created', slot: slot.slot_number, category: category.slug, story_id: result.story?.id || null };
+          const story = result.story;
+          if (!story?.id) throw new Error('The generator did not return a saved story.');
+          if (!env.MAIN_SITE_INGEST_URL || !env.GDOF_STORY_ENGINE_API_KEY) {
+            report.automatic_draft = { status: 'created_in_engine_only', slot: slot.slot_number, category: category.slug, story_id: story.id, delivery: 'Main-site intake secrets are not configured.' };
+          } else {
+            const endpoint = new URL(env.MAIN_SITE_INGEST_URL);
+            if (endpoint.protocol !== 'https:' || endpoint.hostname !== 'globaldevelopmentopportunityfoundation.org' || endpoint.pathname !== '/api/story-ingest') {
+              throw new Error('MAIN_SITE_INGEST_URL must be the HTTPS GDOF main-site /api/story-ingest endpoint.');
+            }
+            const response = await fetch(endpoint.toString(), {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-api-key': env.GDOF_STORY_ENGINE_API_KEY,
+                'idempotency-key': story.id,
+              },
+              body: JSON.stringify({
+                event: 'story.created',
+                delivery_id: story.id,
+                story: {
+                  id: story.id,
+                  category_slug: story.category_slug,
+                  title: story.title,
+                  summary: story.summary,
+                  full_story: story.full_story,
+                  media: story.media || [],
+                  external_reference_url: story.external_reference_url || null,
+                  source_notes: story.source_notes || null,
+                  verification_notes: story.verification_notes || null,
+                  evidence_status: 'SOURCE_REVIEW_REQUIRED',
+                },
+              }),
+              signal: AbortSignal.timeout(20000),
+            });
+            const responseText = await response.text();
+            if (!response.ok) throw new Error('Main GDOF website intake responded ' + response.status + '.');
+            let receipt = {};
+            try { receipt = responseText ? JSON.parse(responseText) : {}; } catch {}
+            report.automatic_draft = { status: 'created_and_delivered', slot: slot.slot_number, category: category.slug, story_id: story.id, main_site_story_id: receipt.story_id || null, approval_status: receipt.status || 'PENDING_APPROVAL' };
+          }
         } else {
           report.automatic_draft = { status: 'not_due' };
         }
