@@ -66,7 +66,7 @@ export async function getResearch(env, queryText) {
         query: { value: text(queryText, 300) || 'humanitarian development food security education livelihoods community' },
         limit: 8,
         profile: 'list',
-        fields: { include: ['body', 'date.created', 'theme.name', 'format.name'] },
+        fields: { include: ['body', 'date.created', 'theme.name', 'format.name', 'primary_country.name', 'country.name', 'source.name', 'image.url', 'image.url-large', 'image.url-small', 'image.caption', 'image.copyright', 'image.filename'] },
         sort: ['date.created:desc'],
         slim: 1,
       }),
@@ -91,10 +91,17 @@ export async function getResearch(env, queryText) {
       title: fields.title || '',
       url: fields.url || ('https://reliefweb.int/node/' + item.id),
       date: fields.date?.created || '',
-      country: (fields.primary_country || fields.country || []).name || '',
-      source: Array.isArray(fields.source) ? fields.source.map((source) => source.name).join(', ') : '',
+      country: (Array.isArray(fields.primary_country) ? fields.primary_country[0]?.name : fields.primary_country?.name)
+        || (Array.isArray(fields.country) ? fields.country[0]?.name : fields.country?.name) || '',
+      source: Array.isArray(fields.source) ? fields.source.map((source) => source.name).filter(Boolean).join(', ') : '',
       themes: Array.isArray(fields.theme) ? fields.theme.map((theme) => theme.name) : [],
       body: String(fields.body || '').slice(0, 9000),
+      images: (Array.isArray(fields.image) ? fields.image : fields.image ? [fields.image] : []).map((image) => ({
+        url: image['url-large'] || image.url || image['url-small'] || '',
+        caption: image.caption || '',
+        copyright: image.copyright || '',
+        filename: image.filename || '',
+      })).filter((image) => /^https:\/\//i.test(image.url)),
     };
   }).filter((item) => item.title && item.url);
 }
@@ -211,14 +218,10 @@ export async function generateStory(env, input = {}) {
     title: text(draft.title, 300),
     summary: text(draft.summary, 2000),
     full_story: String(draft.full_story).slice(0, 100000),
-    media: research.map((item) => ({
-      type: 'source',
-      title: item.title,
-      url: item.url,
-      published_at: item.date || null,
-      publisher: item.source || null,
-      country: item.country || null,
-    })),
+    media: research.flatMap((item) => [
+      { type: 'source', title: item.title, url: item.url, published_at: item.date || null, publisher: item.source || null, country: item.country || null },
+      ...(item.images || []).map((image) => ({ type: 'source_image', url: image.url, caption: image.caption, copyright: image.copyright, filename: image.filename, source_title: item.title, source_url: item.url, publisher: item.source || null })),
+    ]),
     external_reference_url: referenceUrl || research[0]?.url || null,
     status: 'PENDING_APPROVAL',
   };
