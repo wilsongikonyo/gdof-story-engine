@@ -126,7 +126,7 @@ export default function MediaManager({ story, onChange }) {
           <label className="block text-xs font-semibold">How should AI write it?
             <textarea value={intention} onChange={(e) => setIntention(e.target.value)} rows={2} maxLength={3000} className={inputClass} placeholder="Example: Turn this into a warm, professional donor-facing blog. Keep it factual." />
           </label>
-          <p className="text-xs text-slate-600">{items.length} uploaded file(s) will be considered. AI can analyse photographs; videos remain attached for an editor to review and describe.</p>
+          <p className="text-xs text-slate-600">{items.length} uploaded file(s) will be considered. AI analyses up to eight attached files; photographs are analysed visually, while videos remain attached for an editor to review and describe.</p>
           <Button disabled={!roughDraft.trim() || roughDraft.trim().length < 10 || evidence.trim().length < 20 || items.length === 0}
             busy={busy === 'refine'} onClick={() => run('refine', async () => {
               const result = await refineStoryWithMedia({ story_id: story.id, brief: roughDraft, source_material: evidence, writing_intention: intention, media_ids: items.map((item) => item.id), category_slug: story.category_slug, external_reference_url: story.external_reference_url || "" });
