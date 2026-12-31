@@ -171,8 +171,16 @@ export default {
           report.automatic_draft = { status: 'not_due' };
         }
       } catch (error) {
-        report.automatic_draft = { status: 'failed', error: String(error.message || error).slice(0, 300) };
-        console.error('Automatic story generation failed:', error.message);
+        // Return the claimed slot so the next five-minute cron run can retry.
+        // The database RPC is idempotent for the current UTC day and only
+        // decrements an outstanding claim; failures are still logged below.
+        try {
+          await serviceRpc(env, 'release_story_generation_slot');
+        } catch (releaseError) {
+          console.error('Could not release failed story-generation slot:', releaseError.message);
+        }
+        report.automatic_draft = { status: 'failed_retryable', error: String(error.message || error).slice(0, 300) };
+        console.error('Automatic story generation failed; slot released for retry:', error.message);
       }
       console.log('Scheduled run:', JSON.stringify(report));
     })();
