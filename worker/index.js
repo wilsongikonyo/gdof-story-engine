@@ -18,7 +18,7 @@ import {
 } from './lib/integrations.js';
 import { listPublishedStories } from './lib/partnerApi.js';
 import {
-  mediaPreviewUrl, removeStoryMedia, servePublicMedia, suggestMediaCaption, uploadStoryMedia,
+  mediaPreviewUrl, refineStoryWithMedia, removeStoryMedia, servePublicMedia, suggestMediaCaption, uploadStoryMedia,
 } from './lib/media.js';
 
 // This is the Worker's entry module: the Workers runtime treats every named
@@ -113,6 +113,7 @@ const ROUTES = [
   ['POST', '/api/v1/deliver', handleDeliver],
   ['POST', '/api/v1/media/upload', uploadStoryMedia],
   ['POST', '/api/v1/media/suggest', suggestMediaCaption],
+  ['POST', '/api/v1/media/refine-story', refineStoryWithMedia],
   ['POST', '/api/v1/media/preview-url', mediaPreviewUrl],
   ['POST', '/api/v1/media/remove', removeStoryMedia],
 ];

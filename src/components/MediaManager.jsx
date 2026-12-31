@@ -3,7 +3,7 @@ import { Check, Eye, Film, Image as ImageIcon, RefreshCcw, Sparkles, Trash2, Upl
 import { supabase } from '../lib/supabase';
 import { errorText, formatSize } from '../lib/format';
 import {
-  MEDIA_ACCEPT, checkMediaFile, mediaPreviewUrl, removeStoryMedia, suggestImageText, uploadStoryMedia,
+  MEDIA_ACCEPT, checkMediaFile, mediaPreviewUrl, refineStoryWithMedia, removeStoryMedia, suggestImageText, uploadStoryMedia,
 } from '../lib/media';
 import { Button, Message, StatusBadge, inputClass } from './ui';
 
@@ -20,6 +20,10 @@ export default function MediaManager({ story, onChange }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState('');
+  const [roughDraft, setRoughDraft] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const [intention, setIntention] = useState('');
+  const [refinementVersions, setRefinementVersions] = useState([]);
   const replaceInput = useRef(null);
   const [replacing, setReplacing] = useState(null);
   const editable = EDITABLE.includes(story.status);
@@ -28,6 +32,8 @@ export default function MediaManager({ story, onChange }) {
     const { data, error } = await supabase.rpc('get_story_media', { p_story_id: story.id });
     if (error) { setMessage('Error: ' + errorText(error)); return; }
     setItems(data || []);
+    const versions = await supabase.from('story_refinement_versions').select('id, original_brief, source_material, writing_intention, ai_result, created_at').eq('story_id', story.id).order('created_at', { ascending: false }).limit(10);
+    if (!versions.error) setRefinementVersions(versions.data || []);
     setTexts(Object.fromEntries((data || []).map((m) => [m.id, { caption: m.caption || '', alt_text: m.alt_text || '' }])));
   }
 
@@ -110,6 +116,47 @@ export default function MediaManager({ story, onChange }) {
       <input ref={replaceInput} type="file" accept={MEDIA_ACCEPT} className="sr-only" tabIndex={-1} aria-hidden="true"
         onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) replaceWith(file); }} />
 
+      {editable && (
+        <section className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+          <div><h5 className="font-semibold text-sm">AI story refinement</h5>
+            <p className="text-xs text-slate-600 mt-1">Upload photos and videos above, add rough notes and verification evidence, then ask AI to develop a complete blog. Your original notes and each refinement are preserved for editorial review.</p></div>
+          <label className="block text-xs font-semibold">Your rough story / a few sentences
+            <textarea value={roughDraft} onChange={(e) => setRoughDraft(e.target.value)} rows={3} maxLength={20000} className={inputClass} placeholder="Write what actually happened, even if it is only a few sentences." />
+          </label>
+          <label className="block text-xs font-semibold">Source material / verification evidence
+            <textarea value={evidence} onChange={(e) => setEvidence(e.target.value)} rows={3} maxLength={30000} className={inputClass} placeholder="Add records, dates, programme details and who can verify them. Do not include private personal details." />
+          </label>
+          <label className="block text-xs font-semibold">How should AI write it?
+            <textarea value={intention} onChange={(e) => setIntention(e.target.value)} rows={2} maxLength={3000} className={inputClass} placeholder="Example: Turn this into a warm, professional donor-facing blog. Keep it factual." />
+          </label>
+          <p className="text-xs text-slate-600">{items.length} uploaded file(s) will be considered. AI analyses up to eight attached files; photographs are analysed visually, while videos remain attached for an editor to review and describe.</p>
+          <Button disabled={!roughDraft.trim() || roughDraft.trim().length < 10 || evidence.trim().length < 20 || items.length === 0}
+            busy={busy === 'refine'} onClick={() => run('refine', async () => {
+              const result = await refineStoryWithMedia({ story_id: story.id, brief: roughDraft, source_material: evidence, writing_intention: intention, media_ids: items.map((item) => item.id), category_slug: story.category_slug, external_reference_url: story.external_reference_url || "" });
+              setMessage(result.message + ' ' + result.image_count + ' photo(s) analysed; ' + result.video_count + ' video(s) retained.');
+            }, 'Refined draft saved for editorial review.')}>
+            <Sparkles size={14} aria-hidden="true" /> Refine story with AI
+          </Button>
+        </section>
+      )}
+      {refinementVersions.length > 0 && (
+        <section className="border border-slate-200 rounded-xl p-3 space-y-2">
+          <h5 className="font-semibold text-sm">Original notes and refinement history</h5>
+          <p className="text-xs text-slate-500">The last 10 AI refinements are retained for comparison. Your original notes and evidence are not overwritten.</p>
+          {refinementVersions.map((version, index) => (
+            <details key={version.id} className="border-t border-slate-200 pt-2 text-xs">
+              <summary className="cursor-pointer font-semibold">Refinement {refinementVersions.length - index} · {new Date(version.created_at).toLocaleString()}</summary>
+              <p className="font-semibold mt-2">Original notes</p><p className="whitespace-pre-wrap">{version.original_brief}</p>
+              <p className="font-semibold mt-2">Verification evidence</p><p className="whitespace-pre-wrap">{version.source_material}</p>
+              <p className="font-semibold mt-2">Writing intention</p><p className="whitespace-pre-wrap">{version.writing_intention || 'Default professional tone'}</p>
+              <p className="font-semibold mt-2">AI-produced version at that time</p>
+              <p className="font-semibold">{version.ai_result?.title}</p>
+              <p className="whitespace-pre-wrap">{version.ai_result?.full_story}</p>
+              <p className="font-semibold mt-2">Verification notes</p><p className="whitespace-pre-wrap">{version.ai_result?.verification_notes}</p>
+            </details>
+          ))}
+        </section>
+      )}
       {items.length === 0 && <p className="text-xs text-slate-500">No media yet.</p>}
 
       <div className="grid md:grid-cols-2 gap-3">

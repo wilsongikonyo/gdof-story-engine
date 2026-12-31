@@ -48,6 +48,7 @@ export function uploadStoryMedia(storyId, file, replacesMediaId = null) {
 }
 
 export const suggestImageText = (mediaId) => workerRequest('/api/v1/media/suggest', { json: { media_id: mediaId } });
+export const refineStoryWithMedia = (payload) => workerRequest('/api/v1/media/refine-story', { json: payload });
 export const mediaPreviewUrl = (mediaId) => workerRequest('/api/v1/media/preview-url', { json: { media_id: mediaId } });
 export const removeStoryMedia = (mediaId, comment) => workerRequest('/api/v1/media/remove', { json: { media_id: mediaId, comment } });
 
