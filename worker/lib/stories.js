@@ -137,6 +137,10 @@ export function buildGenerationRequest(input, research = []) {
   if (!['ai', 'research', 'hybrid'].includes(mode)) {
     throw new HttpError(400, 'generation_mode must be manual, ai, research, or hybrid.');
   }
+  const requestedCategory = CATEGORIES.find((item) => item.slug === input.category_slug);
+  const categoryInstruction = requestedCategory
+    ? 'The assigned programme category for this draft is ' + requestedCategory.slug + ' (' + requestedCategory.name + '). You MUST use exactly this category_slug; do not choose another category.'
+    : '';
   const researchText = research.map((item, index) => [
     'SOURCE ' + (index + 1),
     'Title: ' + item.title,
@@ -154,6 +158,7 @@ export function buildGenerationRequest(input, research = []) {
     instructions: [
       'You are the editorial research and impact-story writer for Global Development and Opportunity Foundation (GDOF).',
       'Write an original, responsible, evidence-grounded nonprofit story draft using only facts supported by the supplied ReliefWeb material.',
+      categoryInstruction,
       'If sources describe a general humanitarian issue rather than a GDOF project, frame the result as a contextual issue brief or proposed area of response, not as a GDOF achievement.',
       'Do not quote people from the sources unless the quotation appears word for word in the extract, and attribute it to the publisher.',
       ...SAFETY_RULES,
@@ -191,7 +196,8 @@ export async function generateStory(env, input = {}) {
   });
 
   const draft = ai.data;
-  const category = CATEGORIES.find((item) => item.slug === draft.category_slug);
+  const requestedCategory = CATEGORIES.find((item) => item.slug === input.category_slug);
+  const category = requestedCategory || CATEGORIES.find((item) => item.slug === draft.category_slug);
   if (!category) throw new HttpError(502, 'The AI service returned an unsupported category.');
   if (!text(draft.title, 300) || !text(draft.full_story, 100000)) throw new HttpError(502, 'The AI service returned an empty story. Try again.');
 
